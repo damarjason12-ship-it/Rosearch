@@ -60,7 +60,9 @@ class RoSearchBot(commands.Bot):
 
     async def setup_hook(self):
         await db.init_db()
+        await db.init_gc_table()
         await self.load_extension("claims")
+        await self.load_extension("deals")
         await self.tree.sync()
         self.auto_scanner.start()
         self.ccu_tracker.start()
@@ -107,7 +109,7 @@ class RoSearchBot(commands.Bot):
                         color = 0x2ECC71
 
                     place_id = g.get("rootPlaceId")
-                    game_url = "https://www." + "https://roblox.com" + str(place_id)
+                    game_url = "https://www." + f"https://roblox.com{place_id}"
 
                     channel = self.get_channel(target_channel_id)
                     msg_id = None
@@ -133,7 +135,7 @@ class RoSearchBot(commands.Bot):
                         try:
                             thread = await sent_msg.create_thread(name=f"{g.get('name', 'Game')[:80]} — Outreach", auto_archive_duration=1440)
                             thread_id = thread.id
-                            await thread.send(f"🧵 **Outreach Thread Opened!** Click **🎯 Claim Game** above to lock this lead for 2 hours and submit DM proof.")
+                            await thread.send("🧵 **Outreach Thread Opened!** Click **🎯 Claim Game** above to lock this lead for 2 hours and submit DM proof.")
                         except Exception:
                             pass
 
