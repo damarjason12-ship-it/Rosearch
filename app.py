@@ -63,6 +63,7 @@ class RoSearchBot(commands.Bot):
         await db.init_gc_table()
         await self.load_extension("claims")
         await self.load_extension("deals")
+        await self.load_extension("assistant")
         await self.tree.sync()
         self.auto_scanner.start()
         self.ccu_tracker.start()
