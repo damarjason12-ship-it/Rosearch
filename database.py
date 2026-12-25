@@ -81,8 +81,8 @@ async def game_exists(universe_id: int) -> bool:
 async def save_new_game(data: dict, sp_value: int = 10):
     now = int(time.time())
     async with aiosqlite.connect(DB_PATH) as db:
-        await db.execute("""
-            INSERT OR IGNORE INTO games 
+        cursor = await db.execute("""
+            INSERT OR IGNORE INTO games
             (universe_id, place_id, name, creator_id, creator_type, creator_name, discord_invite, sp_value, first_seen, last_ccu, last_visits, channel_id, message_id, thread_id)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
@@ -91,10 +91,11 @@ async def save_new_game(data: dict, sp_value: int = 10):
             data["discord_invite"], sp_value, now, data["playing"], data["visits"],
             data.get("channel_id"), data.get("message_id"), data.get("thread_id")
         ))
-        await db.execute(
-            "INSERT INTO ccu_history (universe_id, ccu, visits, timestamp) VALUES (?, ?, ?, ?)",
-            (data["universe_id"], data["playing"], data["visits"], now)
-        )
+        if cursor.rowcount:
+            await db.execute(
+                "INSERT INTO ccu_history (universe_id, ccu, visits, timestamp) VALUES (?, ?, ?, ?)",
+                (data["universe_id"], data["playing"], data["visits"], now)
+            )
         await db.commit()
 
 async def get_game(universe_id: int) -> dict | None:
@@ -105,14 +106,18 @@ async def get_game(universe_id: int) -> dict | None:
             return dict(row) if row else None
 
 async def claim_game(universe_id: int, scout_id: int, duration_seconds: int = 7200) -> int:
-    expires_at = int(time.time()) + duration_seconds
+    now = int(time.time())
+    expires_at = now + duration_seconds
     async with aiosqlite.connect(DB_PATH) as db:
-        await db.execute(
-            "UPDATE games SET status = 'claimed', claimed_by = ?, claim_expires_at = ? WHERE universe_id = ?",
-            (scout_id, expires_at, universe_id)
-        )
+        cursor = await db.execute("""
+            UPDATE games
+            SET status = 'claimed', claimed_by = ?, claim_expires_at = ?
+            WHERE universe_id = ?
+              AND status != 'verified'
+              AND (status != 'claimed' OR claim_expires_at IS NULL OR claim_expires_at <= ?)
+        """, (scout_id, expires_at, universe_id, now))
         await db.commit()
-    return expires_at
+    return expires_at if cursor.rowcount else 0
 
 async def get_active_claim_for_user(scout_id: int) -> dict | None:
     now = int(time.time())
@@ -146,13 +151,23 @@ async def reset_expired_claim(universe_id: int):
 
 async def verify_claim(universe_id: int, scout_id: int, sp_reward: int):
     async with aiosqlite.connect(DB_PATH) as db:
-        await db.execute(
-            "UPDATE games SET status = 'verified' WHERE universe_id = ?",
-            (universe_id,)
-        )
-        async with db.execute("SELECT main_account_id FROM scouts WHERE discord_id = ?", (scout_id,)) as cursor:
-            row = await cursor.fetchone()
-            target_id = row[0] if (row and row[0]) else scout_id
+        cursor = await db.execute("""
+            UPDATE games
+            SET status = 'verified', claim_expires_at = NULL
+            WHERE universe_id = ? AND status = 'claimed' AND claimed_by = ?
+        """, (universe_id, scout_id))
+        if not cursor.rowcount:
+            await db.commit()
+            return False
+        target_id = scout_id
+        seen = set()
+        while target_id not in seen:
+            seen.add(target_id)
+            async with db.execute("SELECT main_account_id FROM scouts WHERE discord_id = ?", (target_id,)) as cursor:
+                row = await cursor.fetchone()
+            if not row or not row[0]:
+                break
+            target_id = row[0]
 
         await db.execute("""
             INSERT INTO scouts (discord_id, points, verified_claims)
@@ -162,27 +177,48 @@ async def verify_claim(universe_id: int, scout_id: int, sp_reward: int):
                 verified_claims = verified_claims + 1
         """, (target_id, sp_reward, sp_reward))
         await db.commit()
+    return True
 
-async def set_main_account(alt_id: int, main_id: int):
+async def set_main_account(alt_id: int, main_id: int) -> bool:
+    if alt_id == main_id:
+        return False
     async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        current_id = main_id
+        seen = set()
+        while current_id not in seen:
+            seen.add(current_id)
+            async with db.execute("SELECT main_account_id FROM scouts WHERE discord_id = ?", (current_id,)) as cursor:
+                row = await cursor.fetchone()
+            if not row or not row[0]:
+                break
+            current_id = row[0]
+            if current_id == alt_id:
+                return False
         await db.execute("""
             INSERT INTO scouts (discord_id, main_account_id)
             VALUES (?, ?)
             ON CONFLICT(discord_id) DO UPDATE SET main_account_id = ?
         """, (alt_id, main_id, main_id))
         await db.commit()
+    return True
 
 async def get_scout_profile(discord_id: int) -> dict:
+    seen = set()
     async with aiosqlite.connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
-        async with db.execute("SELECT * FROM scouts WHERE discord_id = ?", (discord_id,)) as cursor:
-            row = await cursor.fetchone()
-            if row:
-                data = dict(row)
-                if data.get("main_account_id"):
-                    return await get_scout_profile(data["main_account_id"])
+        while discord_id not in seen:
+            seen.add(discord_id)
+            async with db.execute("SELECT * FROM scouts WHERE discord_id = ?", (discord_id,)) as cursor:
+                row = await cursor.fetchone()
+            if not row:
+                break
+            data = dict(row)
+            main_id = data.get("main_account_id")
+            if not main_id:
                 return data
-            return {"discord_id": discord_id, "main_account_id": None, "points": 0, "verified_claims": 0, "approved_gcs": 0}
+            discord_id = main_id
+        return {"discord_id": discord_id, "main_account_id": None, "points": 0, "verified_claims": 0, "approved_gcs": 0}
 
 async def create_gc_request(scout_id: int, game_link: str, owner_discord_id: str, asking_price: str, notes: str) -> int:
     now = int(time.time())
@@ -203,21 +239,27 @@ async def get_gc_request(req_id: int) -> dict | None:
 
 async def resolve_gc_request(req_id: int, status: str, reviewer_id: int, bonus_sp: int = 100):
     async with aiosqlite.connect(DB_PATH) as db:
-        async with db.execute("SELECT scout_id FROM gc_requests WHERE id = ?", (req_id,)) as cursor:
+        async with db.execute("SELECT scout_id FROM gc_requests WHERE id = ? AND status = 'pending'", (req_id,)) as cursor:
             row = await cursor.fetchone()
             if not row:
                 return
             scout_id = row[0]
 
         await db.execute(
-            "UPDATE gc_requests SET status = ?, reviewed_by = ? WHERE id = ?",
+            "UPDATE gc_requests SET status = ?, reviewed_by = ? WHERE id = ? AND status = 'pending'",
             (status, reviewer_id, req_id)
         )
 
         if status == "approved":
-            async with db.execute("SELECT main_account_id FROM scouts WHERE discord_id = ?", (scout_id,)) as cursor:
-                m_row = await cursor.fetchone()
-                target_id = m_row[0] if (m_row and m_row[0]) else scout_id
+            target_id = scout_id
+            seen = set()
+            while target_id not in seen:
+                seen.add(target_id)
+                async with db.execute("SELECT main_account_id FROM scouts WHERE discord_id = ?", (target_id,)) as cursor:
+                    m_row = await cursor.fetchone()
+                if not m_row or not m_row[0]:
+                    break
+                target_id = m_row[0]
 
             await db.execute("""
                 INSERT INTO scouts (discord_id, points, approved_gcs)
