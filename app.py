@@ -162,8 +162,8 @@ class RoSearchBot(commands.Bot):
         creator = g.get("creator", {})
         place_id = g.get("rootPlaceId")
 
-        game_url = f"https://www.roblox.com/games/{place_id}"
-        romonitor_url = f"https://romonitorstats.com/experience/{place_id}/"
+        game_url = f"https://roblox.com{place_id}"
+        romonitor_url = f"https://romonitorstats.com{place_id}/"
         created_str = format_rbx_date(g.get("created"))
         updated_str = format_short_date(g.get("updated"))
         flagged_str = (datetime.now() - timedelta(days=3)).strftime("%b %d")
@@ -216,7 +216,8 @@ class RoSearchBot(commands.Bot):
         if icon_url:
             embed.set_thumbnail(url=icon_url)
 
-        chart_file = build_forecast_chart([], uid, ccu)
+        empty_history = []
+        chart_file = build_forecast_chart(empty_history, uid, ccu)
         embed.set_image(url="attachment://forecast_chart.png")
         embed.set_footer(
             text="RoSearch Roblox Game Finder • Discover Amazing Games",
@@ -256,6 +257,7 @@ class RoSearchBot(commands.Bot):
             return msg
 
         keyword = random.choice(SEARCH_KEYWORDS)
+Use code with caution.
 print(f"[Scanner] Scanning RoMonitor + Roblox for '{keyword}'...")
 timeout = aiohttp.ClientTimeout(total=20)
 async with aiohttp.ClientSession(timeout=timeout) as session:
