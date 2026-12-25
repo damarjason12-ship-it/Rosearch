@@ -131,8 +131,14 @@ class RoSearchBot(commands.Bot):
         await db.init_db()
         await db.init_gc_table()
         await self.load_extension("claims")
-        await self.load_extension("deals")
         await self.load_extension("assistant")
+
+        # The uploaded deals.py is currently a duplicate database module, not a cog.
+        # Leave deals disabled until the real extension is restored.
+        if os.getenv("DEALS_ENABLED", "false").lower() == "true":
+            await self.load_extension("deals")
+        else:
+            print("[Startup] Deals cog disabled; uploaded deals.py is not a valid extension.")
         await self.tree.sync()
         self.auto_scanner.start()
         self.ccu_tracker.start()
