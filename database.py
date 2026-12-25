@@ -185,3 +185,77 @@ async def get_ccu_history(universe_id: int, limit: int = 48) -> list[tuple]:
         ) as cursor:
             rows = await cursor.fetchall()
             return list(reversed(rows))
+async def init_gc_table():
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS gc_requests (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                scout_id INTEGER,
+                game_link TEXT,
+                owner_discord_id TEXT,
+                asking_price TEXT,
+                notes TEXT,
+                status TEXT DEFAULT 'pending',
+                reviewed_by INTEGER,
+                created_at INTEGER
+            )
+        """)
+        await db.commit()
+
+async def create_gc_request(scout_id: int, game_link: str, owner_discord_id: str, asking_price: str, notes: str) -> int:
+    now = int(time.time())
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute("""
+            INSERT INTO gc_requests (scout_id, game_link, owner_discord_id, asking_price, notes, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+        """, (scout_id, game_link, owner_discord_id, asking_price, notes, now))
+        await db.commit()
+        return cursor.lastrowid
+
+async def get_gc_request(req_id: int) -> dict | None:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute("SELECT * FROM gc_requests WHERE id = ?", (req_id,)) as cursor:
+            row = await cursor.fetchone()
+            return dict(row) if row else None
+
+async def resolve_gc_request(req_id: int, status: str, reviewer_id: int, bonus_sp: int = 100):
+    async with aiosqlite.connect(DB_PATH) as db:
+        async with db.execute("SELECT scout_id FROM gc_requests WHERE id = ?", (req_id,)) as cursor:
+            row = await cursor.fetchone()
+            if not row:
+                return
+            scout_id = row[0]
+
+        await db.execute(
+            "UPDATE gc_requests SET status = ?, reviewed_by = ? WHERE id = ?",
+            (status, reviewer_id, req_id)
+        )
+
+        if status == "approved":
+            # Credit main account if alt is linked
+            async with db.execute("SELECT main_account_id FROM scouts WHERE discord_id = ?", (scout_id,)) as cursor:
+                m_row = await cursor.fetchone()
+                target_id = m_row[0] if (m_row and m_row[0]) else scout_id
+
+            await db.execute("""
+                INSERT INTO scouts (discord_id, points, approved_gcs)
+                VALUES (?, ?, 1)
+                ON CONFLICT(discord_id) DO UPDATE SET
+                    points = points + ?,
+                    approved_gcs = approved_gcs + 1
+            """, (target_id, bonus_sp, bonus_sp))
+        await db.commit()
+
+async def get_leaderboard(limit: int = 10) -> list[dict]:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute("""
+            SELECT discord_id, points, verified_claims, approved_gcs
+            FROM scouts
+            WHERE main_account_id IS NULL
+            ORDER BY points DESC, approved_gcs DESC
+            LIMIT ?
+        """, (limit,)) as cursor:
+            rows = await cursor.fetchall()
+            return [dict(r) for r in rows]
