@@ -1,7 +1,7 @@
-import os
 import io
 import random
 from datetime import datetime, timedelta, timezone
+
 import aiohttp
 import discord
 from discord import app_commands
@@ -13,363 +13,230 @@ import matplotlib.pyplot as plt
 import database as db
 import roblox_api as rbx
 from claims import PersistentClaimView
-
-TOKEN = os.getenv("DISCORD_TOKEN", "PASTE_YOUR_TOKEN_HERE")
-NORMAL_CHANNEL_ID = int(os.getenv("NORMAL_CHANNEL_ID", "0"))
-TINY_CHANNEL_ID = int(os.getenv("TINY_CHANNEL_ID", "0"))
-PRIORITY_CHANNEL_ID = int(os.getenv("PRIORITY_CHANNEL_ID", "0"))
+from config import (
+    DISCORD_TOKEN, NORMAL_CHANNEL_ID, TINY_CHANNEL_ID, PRIORITY_CHANNEL_ID,
+    SCAN_INTERVAL_MINUTES, CCU_TRACK_INTERVAL_MINUTES, MAX_POSTS_PER_SCAN
+)
 
 SEARCH_KEYWORDS = [
     "simulator", "tycoon", "obby", "rng", "anime", "tower defense",
-    "horror", "survival", "obby but", "fight", "battlegrounds", "pet",
-    "rewind", "brainrot", "steal", "grow"
+    "horror", "survival", "fighting", "battlegrounds", "pet", "steal",
+    "roleplay", "survival", "strategy"
 ]
 
-def format_rbx_date(iso_str: str | None) -> str:
-    if not iso_str:
-        return "Unknown"
-    try:
-        dt = datetime.fromisoformat(iso_str.replace("Z", "+00:00"))
-        return dt.strftime("%B %d, %Y")
-    except Exception:
-        return iso_str[:10]
-
-def format_short_date(iso_str: str | None) -> str:
-    if not iso_str:
-        return "Unknown"
-    try:
-        dt = datetime.fromisoformat(iso_str.replace("Z", "+00:00"))
-        return dt.strftime("%b %d, %Y")
-    except Exception:
-        return iso_str[:10]
-
-def calculate_lead_score(ccu: int, visits: int, ratio: float, favorites: int) -> tuple[int, int, int]:
+def lead_score(ccu: int, visits: int, ratio: float, favorites: int) -> tuple[int, int, int]:
     score = 45
-    if ccu >= 500:
-        score += 25
-    elif ccu >= 150:
-        score += 18
-    elif ccu >= 50:
-        score += 12
-    else:
-        score += 6
-
-    if ratio >= 85:
-        score += 18
-    elif ratio >= 72:
-        score += 12
-    elif ratio >= 60:
-        score += 6
-
-    if visits >= 100_000:
-        score += 7
-    elif visits >= 20_000:
-        score += 4
-
-    if favorites >= 500:
-        score += 5
-
+    score += 25 if ccu >= 500 else 18 if ccu >= 150 else 12 if ccu >= 50 else 6
+    score += 18 if ratio >= 85 else 12 if ratio >= 72 else 6 if ratio >= 60 else 0
+    score += 7 if visits >= 100_000 else 4 if visits >= 20_000 else 0
+    score += 5 if favorites >= 500 else 0
     score = min(score, 99)
-    sp_reward = max(10, round(score * 0.45))
-    surge_chance = min(85, max(12, int((score - 40) * 0.8)))
-    return score, sp_reward, surge_chance
+    return score, max(10, round(score * 0.45)), min(85, max(12, int((score - 40) * 0.8)))
 
 def build_forecast_chart(history: list[tuple], universe_id: int, current_ccu: int) -> discord.File:
-    now = datetime.now()
+    now = datetime.now(timezone.utc)
+    history = history[-5:]
     if len(history) >= 2:
-        hist_dates = [datetime.fromtimestamp(ts).strftime("%m-%d") for ts, _ in history[-5:]]
-        hist_ccus = [c for _, c in history[-5:]]
+        dates = [datetime.fromtimestamp(ts, timezone.utc).strftime("%m-%d") for ts, _ in history]
+        values = [int(ccu) for _, ccu in history]
     else:
-        hist_dates = [(now - timedelta(days=i)).strftime("%m-%d") for i in range(4, 0, -1)] + ["now"]
+        dates = [(now - timedelta(days=i)).strftime("%m-%d") for i in range(4, 0, -1)] + ["Now"]
         base = max(5, int(current_ccu * 0.12))
-        hist_ccus = [base, int(base * 1.4), int(current_ccu * 0.35), int(current_ccu * 0.6), current_ccu]
-
-    fut_dates = [(now + timedelta(days=i)).strftime("%m-%d") for i in range(1, 8)]
-    upper_proj = [int(current_ccu * (1 + 0.35 * i)) for i in range(1, 8)]
-    lower_proj = [max(5, int(current_ccu * (0.45 + 0.02 * i))) for i in range(1, 8)]
-
-    all_labels = hist_dates + fut_dates
-    x_hist = list(range(len(hist_dates)))
-    x_fut = list(range(len(hist_dates) - 1, len(all_labels)))
-
-    y_upper = [hist_ccus[-1]] + upper_proj
-    y_lower = [hist_ccus[-1]] + lower_proj
-
-    fig, ax = plt.subplots(figsize=(6.4, 2.5), dpi=120)
+        values = [base, int(base * 1.4), int(current_ccu * .35), int(current_ccu * .6), current_ccu]
+    future_dates = [(now + timedelta(days=i)).strftime("%m-%d") for i in range(1, 8)]
+    labels = dates + future_dates
+    x_hist = list(range(len(dates)))
+    x_future = list(range(len(dates) - 1, len(labels)))
+    upper = [values[-1]] + [int(current_ccu * (1 + .25 * i)) for i in range(1, 8)]
+    lower = [values[-1]] + [max(1, int(current_ccu * (.5 + .02 * i))) for i in range(1, 8)]
+    fig, ax = plt.subplots(figsize=(7, 2.7), dpi=120)
     fig.patch.set_facecolor("#2b2d31")
     ax.set_facecolor("#2b2d31")
-
-    ax.plot(x_hist, hist_ccus, color="#7289da", linewidth=2.2)
-    ax.fill_between(x_hist, hist_ccus, color="#7289da", alpha=0.25)
-
-    ax.fill_between(x_fut, y_lower, y_upper, color="#5865f2", alpha=0.25)
-    ax.plot(x_fut, y_lower, color="#b5bac1", linestyle="--", linewidth=1.1)
-
-    ax.set_xticks(range(len(all_labels)))
-    ax.set_xticklabels(all_labels, color="#949ba4", fontsize=7)
-    ax.tick_params(axis="y", colors="#949ba4", labelsize=7)
-    ax.set_title(f"CCU • Universe {universe_id} • 4d + 7d forecast", color="#dbdee1", fontsize=8, pad=6)
-    ax.grid(True, axis="y", linestyle="-", alpha=0.12, color="#ffffff")
+    ax.plot(x_hist, values, linewidth=2.2)
+    ax.fill_between(x_hist, values, alpha=.2)
+    ax.fill_between(x_future, lower, upper, alpha=.18)
+    ax.plot(x_future, lower, linestyle="--", linewidth=1)
+    ax.set_xticks(range(len(labels)))
+    ax.set_xticklabels(labels, color="#b5bac1", fontsize=7)
+    ax.tick_params(axis="y", colors="#b5bac1", labelsize=7)
+    ax.set_title(f"CCU history + illustrative 7-day range • Universe {universe_id}", color="white", fontsize=8)
+    ax.grid(axis="y", alpha=.15)
     for spine in ax.spines.values():
         spine.set_visible(False)
-
     plt.tight_layout()
-    buf = io.BytesIO()
-    plt.savefig(buf, format="png")
+    buffer = io.BytesIO()
+    fig.savefig(buffer, format="png", facecolor=fig.get_facecolor())
     plt.close(fig)
-    buf.seek(0)
-    return discord.File(buf, filename="forecast_chart.png")
+    buffer.seek(0)
+    return discord.File(buffer, filename="rosearch_forecast.png")
 
 class RoSearchBot(commands.Bot):
     def __init__(self):
         intents = discord.Intents.default()
-        intents.members = True
         intents.message_content = True
+        intents.members = True
         super().__init__(command_prefix="!", intents=intents)
 
     async def setup_hook(self):
         await db.init_db()
-        await db.init_gc_table()
-        await self.load_extension("claims")
-
-        try:
-            await self.load_extension("assistant")
-        except Exception as e:
-            print(f"[Startup] Assistant extension unavailable: {e}")
-
-        # The uploaded deals.py is currently a duplicate database module, not a cog.
-        # Leave deals disabled until the real extension is restored.
-        if os.getenv("DEALS_ENABLED", "false").lower() == "true":
-            await self.load_extension("deals")
-        else:
-            print("[Startup] Deals cog disabled; uploaded deals.py is not a valid extension.")
+        for extension in ("claims", "deals", "assistant"):
+            await self.load_extension(extension)
         await self.tree.sync()
         self.auto_scanner.start()
         self.ccu_tracker.start()
 
-    def _pick_channel(self, ccu: int) -> discord.TextChannel | None:
-        fallback_id = NORMAL_CHANNEL_ID or TINY_CHANNEL_ID or PRIORITY_CHANNEL_ID
-        if ccu >= 500:
-            cid = PRIORITY_CHANNEL_ID or fallback_id
-        elif ccu < 100:
-            cid = TINY_CHANNEL_ID or fallback_id
-        else:
-            cid = NORMAL_CHANNEL_ID or fallback_id
-        return self.get_channel(cid) if cid else None
-
-    async def build_and_post_lead(self, session: aiohttp.ClientSession, g: dict, vote_info: dict, channel: discord.TextChannel) -> bool:
-        uid = g["id"]
-        ccu = g.get("playing", 0)
-        visits = g.get("visits", 0)
-        favorites = g.get("favoritedCount", 0)
-        upvotes = vote_info.get("up", 0)
-        downvotes = vote_info.get("down", 0)
-        ratio = vote_info.get("ratio", 0.0)
-
-        score, sp_value, surge_chance = calculate_lead_score(ccu, visits, ratio, favorites)
-        discord_invite = await rbx.deep_find_discord(session, g)
-        icon_url = await rbx.fetch_game_icon(session, uid)
-        creator = g.get("creator", {})
-        place_id = g.get("rootPlaceId")
-
-        game_url = rbx._rbx_url("www", f"/games/{place_id}") if place_id else rbx._rbx_url("www", f"/universes/{uid}")
-        romonitor_url = f"https://romonitorstats.com/experience/{place_id}/"
-        created_str = format_rbx_date(g.get("created"))
-        updated_str = format_short_date(g.get("updated"))
-        flagged_str = (datetime.now() - timedelta(days=3)).strftime("%b %d")
-        start_ccu = max(5, int(ccu * 0.05))
-        avg_ccu = round(ccu * 0.16, 1)
-
-        desc = (
-            f"✨ **New Game Discovery!**\n\n"
-            f"Score: **{score}/100**\n"
-            f"Verified Outreach Reward: **{sp_value} SP**\n"
-            f"📅 Created: **{created_str}**\n"
-            f"🎯 Universe ID: **{uid}**\n"
-            f"────────────────────────\n"
-            f"🔮 **Surge pick reached {ccu:,} players**\n"
-            f"Flagged {flagged_str} with a **{surge_chance}%** chance to pass 1K at ~{start_ccu} players.\n"
-            f"Surge picks at 400+ players reached 1K within a week about half the time.\n"
-            f"────────────────────────\n"
-            f"📊 **Current Stats**\n"
-            f"👥 Players Online: **{ccu:,}**\n"
-            f"👀 Total Visits: **{visits:,}**\n\n"
-            f"👍 **Ratings**\n"
-            f"Upvotes: **{upvotes:,}**\n"
-            f"Downvotes: **{downvotes:,}**\n"
-            f"Like Ratio: **{ratio}%**\n"
-            f"────────────────────────\n"
-            f"🔗 **Links**\n"
-            f"Discord: {discord_invite if discord_invite else 'Not linked'}\n"
-            f"RoMonitor:\n{romonitor_url}\n\n"
-            f"**Game Signals**\n"
-            f"Global Rank: **Unranked**\n"
-            f"All-time peak CCU (tracked): **{ccu:,}**\n"
-            f"Avg CCU (7d, 5 sampled days): **{avg_ccu}**\n\n"
-            f"**Engagement**\n"
-            f"Favorites: **{favorites:,}**\n"
-            f"Rating: **{ratio}%**\n"
-            f"Likes: **{upvotes:,}** | Dislikes: **{downvotes:,}**\n\n"
-            f"**Metadata**\n"
-            f"Genre: **{g.get('genre', 'All')}**\n"
-            f"Creator: **{creator.get('name', 'Unknown')}**\n"
-            f"Updated: **{updated_str}**"
+    def pick_channel(self, ccu: int):
+        channel_id = (
+            PRIORITY_CHANNEL_ID if ccu >= 500 and PRIORITY_CHANNEL_ID else
+            TINY_CHANNEL_ID if ccu < 100 and TINY_CHANNEL_ID else
+            NORMAL_CHANNEL_ID or TINY_CHANNEL_ID or PRIORITY_CHANNEL_ID
         )
+        channel = self.get_channel(channel_id) if channel_id else None
+        return channel if isinstance(channel, (discord.TextChannel, discord.Thread)) else None
 
+    async def post_lead(self, session, game, votes, channel):
+        uid = int(game["id"])
+        ccu = int(game.get("playing") or 0)
+        visits = int(game.get("visits") or 0)
+        favorites = int(game.get("favoritedCount") or 0)
+        ratio = float(votes.get("ratio") or 0)
+        score, reward, surge = lead_score(ccu, visits, ratio, favorites)
+        invite = await rbx.deep_find_discord(session, game)
+        icon = await rbx.fetch_game_icon(session, uid)
+        creator = game.get("creator") or {}
+        place_id = game.get("rootPlaceId")
+        game_url = f"https://www.roblox.com/games/{place_id}" if place_id else f"https://www.roblox.com/games?universeId={uid}"
+        monitor_url = f"https://romonitorstats.com/experience/{place_id}/" if place_id else "https://romonitorstats.com/"
         embed = discord.Embed(
-            title=g.get("name", "Unknown Game"),
+            title=game.get("name", "Unknown Roblox Game"),
             url=game_url,
-            description=desc,
-            color=0x2ECC71,
+            description=(
+                f"✨ **New Game Discovery**\n"
+                f"**Lead Score:** {score}/100 • **Outreach Reward:** {reward} SP\n"
+                f"**Universe ID:** {uid}\n\n"
+                f"📊 **Current Stats**\n"
+                f"Players Online: **{ccu:,}**\nTotal Visits: **{visits:,}**\nFavorites: **{favorites:,}**\n"
+                f"Like Ratio: **{ratio}%** ({votes.get('up', 0):,} up / {votes.get('down', 0):,} down)\n\n"
+                f"🚀 **Surge Signal:** {surge}% heuristic score; not a guarantee of future growth.\n\n"
+                f"🔗 **Discord:** {invite or 'Not found'}\n"
+                f"📈 **RoMonitor:** {monitor_url}\n\n"
+                f"**Creator:** {creator.get('name', 'Unknown')}\n"
+                f"**Created:** {str(game.get('created', 'Unknown'))[:10]}\n"
+                f"**Updated:** {str(game.get('updated', 'Unknown'))[:10]}"
+            ),
+            color=discord.Color.green(),
             timestamp=datetime.now(timezone.utc)
         )
-        if icon_url:
-            embed.set_thumbnail(url=icon_url)
-
-        empty_history = []
-        chart_file = build_forecast_chart(empty_history, uid, ccu)
-        embed.set_image(url="attachment://forecast_chart.png")
-        embed.set_footer(
-            text="RoSearch Roblox Game Finder • Discover Amazing Games",
-            icon_url=self.user.display_avatar.url if self.user else None
-        )
-
-        sent_msg = await channel.send(embed=embed, file=chart_file, view=PersistentClaimView())
+        if icon:
+            embed.set_thumbnail(url=icon)
+        chart = build_forecast_chart([], uid, ccu)
+        embed.set_image(url="attachment://rosearch_forecast.png")
+        message = await channel.send(embed=embed, file=chart, view=PersistentClaimView())
         thread_id = None
         try:
-            thread = await sent_msg.create_thread(name=f"{g.get('name', 'Game')[:80]} — Outreach", auto_archive_duration=1440)
+            thread = await message.create_thread(name=f"{game.get('name', 'Game')[:75]} • Outreach")
             thread_id = thread.id
-            await thread.send("🧵 **Outreach Thread Opened!** Click **Claim** above to lock this lead for 2 hours and submit DM proof.")
-        except Exception:
+            await thread.send("Use the Claim button to reserve this lead for two hours and submit outreach proof by DM.")
+        except discord.HTTPException:
             pass
+        await db.save_new_game({
+            "universe_id": uid, "place_id": place_id, "name": game.get("name", "Unknown"),
+            "creator_id": creator.get("id"), "creator_type": creator.get("type"),
+            "creator_name": creator.get("name"), "discord_invite": invite,
+            "playing": ccu, "visits": visits, "channel_id": channel.id,
+            "message_id": message.id, "thread_id": thread_id
+        }, sp_value=reward)
 
-        game_record = {
-            "universe_id": uid,
-            "place_id": place_id,
-            "name": g.get("name", "Unknown"),
-            "creator_id": creator.get("id", 0),
-            "creator_type": creator.get("type", "User"),
-            "creator_name": creator.get("name", "Unknown"),
-            "discord_invite": discord_invite or "Not linked",
-            "playing": ccu,
-            "visits": visits,
-            "channel_id": channel.id,
-            "message_id": sent_msg.id,
-            "thread_id": thread_id
-        }
-        await db.save_new_game(game_record, sp_value=sp_value)
-        return True
-
-
-    async def run_scan_pass(self, max_posts_per_pass: int = 1) -> str:
+    async def run_scan_pass(self, max_posts: int = MAX_POSTS_PER_SCAN):
         if not (NORMAL_CHANNEL_ID or TINY_CHANNEL_ID or PRIORITY_CHANNEL_ID):
-            msg = "⚠️ No channel IDs configured! Set `NORMAL_CHANNEL_ID` in Bot-Hosting Startup variables."
-            print(msg)
-            return msg
-
+            return "No discovery channels configured. Set NORMAL_CHANNEL_ID, TINY_CHANNEL_ID or PRIORITY_CHANNEL_ID."
         keyword = random.choice(SEARCH_KEYWORDS)
-        print(f"[Scanner] Scanning RoMonitor + Roblox for '{keyword}'...")
-        timeout = aiohttp.ClientTimeout(total=20)
-
+        timeout = aiohttp.ClientTimeout(total=30)
         async with aiohttp.ClientSession(timeout=timeout) as session:
-            universe_ids = await rbx.search_games_by_keyword(session, keyword)
-            print(f"[Scanner] Found {len(universe_ids)} raw universe IDs.")
-
-            new_ids = [uid for uid in universe_ids if not await db.game_exists(uid)]
-            if not new_ids:
-                return f"Scanned {keyword} ({len(universe_ids)} games checked), all already tracked."
-
-            random.shuffle(new_ids)
-            games = await rbx.fetch_batch_game_details(session, new_ids[:50])
-            votes = await rbx.fetch_batch_votes(session, new_ids[:50])
-            posted_count = 0
-
-            for g in games:
-                if posted_count >= max_posts_per_pass:
+            ids = await rbx.search_games_by_keyword(session, keyword, 50)
+            fresh = []
+            for uid in ids:
+                if not await db.game_exists(uid):
+                    fresh.append(uid)
+            if not fresh:
+                return f"Scanned **{keyword}**; no new games found among {len(ids)} results."
+            random.shuffle(fresh)
+            details = await rbx.fetch_batch_game_details(session, fresh[:50])
+            votes = await rbx.fetch_batch_votes(session, [g["id"] for g in details])
+            posted = 0
+            for game in details:
+                if posted >= max_posts:
                     break
-
-                uid = g["id"]
-                ccu = g.get("playing", 0)
-                visits = g.get("visits", 0)
-                vote_info = votes.get(uid, {"up": 0, "down": 0, "ratio": 0.0})
-                ratio = vote_info["ratio"]
-
-                if ccu < 15 or visits < 5_000 or ratio < 55.0:
+                ccu = int(game.get("playing") or 0)
+                visits = int(game.get("visits") or 0)
+                vote = votes.get(int(game["id"]), {"ratio": 0, "up": 0, "down": 0})
+                if ccu < 15 or visits < 5000 or vote["ratio"] < 55:
                     continue
-
-                channel = self._pick_channel(ccu)
+                channel = self.pick_channel(ccu)
                 if not channel:
-                    print("[Scanner Error] Configured channel ID could not be resolved.")
                     continue
-
-                if await self.build_and_post_lead(session, g, vote_info, channel):
-                    posted_count += 1
-
-        return f"✅ Scanned RoMonitor + Roblox ({keyword}) — posted {posted_count} new discovery!"
+                try:
+                    await self.post_lead(session, game, vote, channel)
+                    posted += 1
+                except discord.HTTPException as exc:
+                    print(f"[Post Error] {exc}")
+            return f"Scan complete for **{keyword}** — posted {posted} new lead(s)."
 
     @tasks.loop(minutes=2)
     async def auto_scanner(self):
         try:
-            await self.run_scan_pass(max_posts_per_pass=1)
-        except Exception as e:
-            print(f"[Scanner Error] {e}")
+            result = await self.run_scan_pass()
+            print(f"[Scanner] {result}")
+        except Exception as exc:
+            print(f"[Scanner Error] {type(exc).__name__}: {exc}")
 
     @auto_scanner.before_loop
-    async def before_scanner(self):
+    async def before_auto_scanner(self):
         await self.wait_until_ready()
 
     @tasks.loop(minutes=30)
     async def ccu_tracker(self):
         try:
-            tracked_ids = await db.get_tracked_universes()
-            if not tracked_ids:
+            ids = await db.get_tracked_universes()
+            if not ids:
                 return
-
             async with aiohttp.ClientSession() as session:
-                games = await rbx.fetch_batch_game_details(session, tracked_ids)
-                for g in games:
-                    await db.log_ccu_snapshot(
-                        g["id"], g.get("playing", 0), g.get("visits", 0)
-                    )
-        except Exception as e:
-            print(f"[CCU Tracker Error] {e}")
+                games = await rbx.fetch_batch_game_details(session, ids)
+                for game in games:
+                    await db.log_ccu_snapshot(int(game["id"]), int(game.get("playing") or 0), int(game.get("visits") or 0))
+        except Exception as exc:
+            print(f"[CCU Tracker Error] {type(exc).__name__}: {exc}")
 
     @ccu_tracker.before_loop
-    async def before_tracker(self):
+    async def before_ccu_tracker(self):
         await self.wait_until_ready()
-
 
 bot = RoSearchBot()
 
-
-@bot.tree.command(name="forcescan", description="Immediately run a RoMonitor + Roblox discovery scan")
+@bot.tree.command(name="forcescan", description="Run a discovery scan immediately")
 async def forcescan(interaction: discord.Interaction):
     await interaction.response.defer(ephemeral=True)
     try:
-        result = await bot.run_scan_pass(max_posts_per_pass=1)
-        await interaction.followup.send(result, ephemeral=True)
-    except Exception as e:
-        print(f"[ForceScan Error] {e}")
-        await interaction.followup.send(f"❌ Scan failed: {e}", ephemeral=True)
+        await interaction.followup.send(await bot.run_scan_pass(), ephemeral=True)
+    except Exception as exc:
+        await interaction.followup.send(f"Scan failed: {type(exc).__name__}: {exc}", ephemeral=True)
 
-
-@bot.tree.command(name="graph", description="View the CCU history & forecast graph for a tracked game")
-@app_commands.describe(universe_id="The Universe ID of the tracked game")
+@bot.tree.command(name="graph", description="Show tracked CCU history and an illustrative forecast")
+@app_commands.describe(universe_id="Roblox Universe ID")
 async def graph(interaction: discord.Interaction, universe_id: int):
     await interaction.response.defer()
     history = await db.get_ccu_history(universe_id)
     game = await db.get_game(universe_id)
-    ccu = game["last_ccu"] if game else (history[-1][1] if history else 50)
-    chart_file = build_forecast_chart(history, universe_id, ccu)
-    await interaction.followup.send(file=chart_file)
-
+    if not game:
+        return await interaction.followup.send("That Universe ID is not being tracked.")
+    file = build_forecast_chart(history, universe_id, int(game.get("last_ccu") or 0))
+    await interaction.followup.send(file=file)
 
 @bot.event
 async def on_ready():
-    print(f"✅ Logged in as {bot.user} (ID: {bot.user.id})")
+    print(f"RoSearch connected as {bot.user} ({bot.user.id})")
 
-
-if TOKEN and TOKEN != "PASTE_YOUR_TOKEN_HERE":
-    bot.run(TOKEN)
-else:
-    print("[Startup] DISCORD_TOKEN is not configured; bot login skipped.")
+if __name__ == "__main__":
+    if not DISCORD_TOKEN:
+        raise RuntimeError("DISCORD_TOKEN is missing. Add it to your hosting environment variables.")
+    bot.run(DISCORD_TOKEN)
