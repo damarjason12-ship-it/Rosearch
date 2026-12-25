@@ -197,13 +197,18 @@ class ClaimsCog(commands.Cog):
 
     @app_commands.command(name="setmain", description="Link this alt account to your main Discord account so SP goes to your main")
     @app_commands.describe(main_account_id="Your main Discord User ID")
-    
-async def set_main(self, interaction: discord.Interaction, main_account_id: str):
-if not main_account_id.isdigit():
-return await interaction.response.send_message("❌ Please provide a valid numeric Discord User ID.", ephemeral=True)
-await db.set_main_account(interaction.user.id, int(main_account_id))
-await interaction.response.send_message(f"🔗 Linked! All Scout Points you earn on this account will now credit <@{main_account_id}>.", ephemeral=True)
+    async def set_main(self, interaction: discord.Interaction, main_account_id: str):
+        if not main_account_id.isdigit():
+            return await interaction.response.send_message(
+                "❌ Please provide a valid numeric Discord User ID.", ephemeral=True
+            )
+        await db.set_main_account(interaction.user.id, int(main_account_id))
+        await interaction.response.send_message(
+            f"🔗 Linked! All Scout Points you earn on this account will now credit <@{main_account_id}>.",
+            ephemeral=True
+        )
+
 
 async def setup(bot: commands.Bot):
-bot.add_view(PersistentClaimView())
-await bot.add_cog(ClaimsCog(bot))
+    bot.add_view(PersistentClaimView())
+    await bot.add_cog(ClaimsCog(bot))
