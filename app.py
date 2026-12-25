@@ -68,93 +68,107 @@ class RoSearchBot(commands.Bot):
         self.auto_scanner.start()
         self.ccu_tracker.start()
 
+    async def run_scan_pass(self) -> str:
+        if not (NORMAL_CHANNEL_ID or TINY_CHANNEL_ID or PRIORITY_CHANNEL_ID):
+            msg = "⚠️ No channel IDs configured! Set NORMAL_CHANNEL_ID in Bot-Hosting Startup variables."
+            print(msg)
+            return msg
+
+        keyword = random.choice(SEARCH_KEYWORDS)
+        print(f"[Scanner] Scanning keyword: '{keyword}'...")
+        async with aiohttp.ClientSession() as session:
+            universe_ids = await rbx.search_games_by_keyword(session, keyword)
+            print(f"[Scanner] Found {len(universe_ids)} raw universe IDs.")
+            new_ids = [uid for uid in universe_ids if not await db.game_exists(uid)]
+            if not new_ids:
+                return f"Scanned `{keyword}` ({len(universe_ids)} games found), all already tracked."
+
+            games = await rbx.fetch_batch_game_details(session, new_ids)
+            votes = await rbx.fetch_batch_votes(session, new_ids)
+            posted_count = 0
+
+            for g in games:
+                uid = g["id"]
+                ccu = g.get("playing", 0)
+                visits = g.get("visits", 0)
+                ratio = votes.get(uid, 0.0)
+
+                # Filter criteria: at least 15 CCU, 5k visits, 60% like ratio
+                if ccu < 15 or visits < 5_000 or ratio < 60.0:
+                    continue
+
+                discord_invite = await rbx.deep_find_discord(session, g)
+                creator = g.get("creator", {})
+
+                if ccu >= 500:
+                    target_channel_id = PRIORITY_CHANNEL_ID or NORMAL_CHANNEL_ID
+                    sp_value = 20
+                    tier_label = "🏆 HIGH PRIORITY (2X SP)"
+                    color = 0xF1C40F
+                elif ccu < 100:
+                    target_channel_id = TINY_CHANNEL_ID or NORMAL_CHANNEL_ID
+                    sp_value = 10
+                    tier_label = "🌱 TINY GAME"
+                    color = 0x3498DB
+                else:
+                    target_channel_id = NORMAL_CHANNEL_ID
+                    sp_value = 10
+                    tier_label = "🎯 NEW LEAD"
+                    color = 0x2ECC71
+
+                place_id = g.get("rootPlaceId")
+                game_url = "https://www." + f"https://roblox.com{place_id}"
+
+                channel = self.get_channel(target_channel_id)
+                if not channel:
+                    print(f"[Scanner Error] Could not find Discord channel ID {target_channel_id}")
+                    continue
+
+                embed = discord.Embed(
+                    title=f"{tier_label} | {g.get('name', 'Unknown')}",
+                    url=game_url,
+                    color=color
+                )
+                embed.add_field(name="🟢 CCU", value=f"{ccu:,}", inline=True)
+                embed.add_field(name="👁️ Visits", value=f"{visits:,}", inline=True)
+                embed.add_field(name="👍 Like Ratio", value=f"{ratio}%", inline=True)
+                embed.add_field(name="👤 Creator", value=f"{creator.get('name', 'Unknown')} ({creator.get('type', 'User')})", inline=True)
+                embed.add_field(name="💬 Discord", value=discord_invite or "None found", inline=True)
+                embed.add_field(name="⭐ Reward", value=f"{sp_value} SP", inline=True)
+                embed.set_footer(text=f"Universe ID: {uid} • Place ID: {place_id}")
+
+                sent_msg = await channel.send(embed=embed, view=PersistentClaimView())
+                thread_id = None
+                try:
+                    thread = await sent_msg.create_thread(name=f"{g.get('name', 'Game')[:80]} — Outreach", auto_archive_duration=1440)
+                    thread_id = thread.id
+                    await thread.send("🧵 **Outreach Thread Opened!** Click **🎯 Claim Game** above to lock this lead for 2 hours and submit DM proof.")
+                except Exception:
+                    pass
+
+                game_record = {
+                    "universe_id": uid,
+                    "place_id": place_id,
+                    "name": g.get("name", "Unknown"),
+                    "creator_id": creator.get("id", 0),
+                    "creator_type": creator.get("type", "User"),
+                    "creator_name": creator.get("name", "Unknown"),
+                    "discord_invite": discord_invite or "None found",
+                    "playing": ccu,
+                    "visits": visits,
+                    "channel_id": target_channel_id,
+                    "message_id": sent_msg.id,
+                    "thread_id": thread_id
+                }
+                await db.save_new_game(game_record, sp_value=sp_value)
+                posted_count += 1
+
+            return f"✅ Scanned `{keyword}` — posted **{posted_count}** qualifying new games!"
+
     @tasks.loop(minutes=10)
     async def auto_scanner(self):
-        keyword = random.choice(SEARCH_KEYWORDS)
         try:
-            async with aiohttp.ClientSession() as session:
-                universe_ids = await rbx.search_games_by_keyword(session, keyword)
-                new_ids = [uid for uid in universe_ids if not await db.game_exists(uid)]
-                if not new_ids:
-                    return
-
-                games = await rbx.fetch_batch_game_details(session, new_ids)
-                votes = await rbx.fetch_batch_votes(session, new_ids)
-
-                for g in games:
-                    uid = g["id"]
-                    ccu = g.get("playing", 0)
-                    visits = g.get("visits", 0)
-                    ratio = votes.get(uid, 0.0)
-
-                    if ccu < 20 or visits < 10_000 or ratio < 65.0:
-                        continue
-
-                    discord_invite = await rbx.deep_find_discord(session, g)
-                    creator = g.get("creator", {})
-
-                    if ccu >= 500:
-                        target_channel_id = PRIORITY_CHANNEL_ID or NORMAL_CHANNEL_ID
-                        sp_value = 20
-                        tier_label = "🏆 HIGH PRIORITY (2X SP)"
-                        color = 0xF1C40F
-                    elif ccu < 100:
-                        target_channel_id = TINY_CHANNEL_ID or NORMAL_CHANNEL_ID
-                        sp_value = 10
-                        tier_label = "🌱 TINY GAME"
-                        color = 0x3498DB
-                    else:
-                        target_channel_id = NORMAL_CHANNEL_ID
-                        sp_value = 10
-                        tier_label = "🎯 NEW LEAD"
-                        color = 0x2ECC71
-
-                    place_id = g.get("rootPlaceId")
-                    game_url = "https://www." + f"https://roblox.com{place_id}"
-
-                    channel = self.get_channel(target_channel_id)
-                    msg_id = None
-                    thread_id = None
-
-                    if channel:
-                        embed = discord.Embed(
-                            title=f"{tier_label} | {g.get('name', 'Unknown')}",
-                            url=game_url,
-                            color=color
-                        )
-                        embed.add_field(name="🟢 CCU", value=f"{ccu:,}", inline=True)
-                        embed.add_field(name="👁️ Visits", value=f"{visits:,}", inline=True)
-                        embed.add_field(name="👍 Like Ratio", value=f"{ratio}%", inline=True)
-                        embed.add_field(name="👤 Creator", value=f"{creator.get('name', 'Unknown')} ({creator.get('type', 'User')})", inline=True)
-                        embed.add_field(name="💬 Discord", value=discord_invite or "None found", inline=True)
-                        embed.add_field(name="⭐ Reward", value=f"{sp_value} SP", inline=True)
-                        embed.set_footer(text=f"Universe ID: {uid} • Place ID: {place_id}")
-
-                        sent_msg = await channel.send(embed=embed, view=PersistentClaimView())
-                        msg_id = sent_msg.id
-
-                        try:
-                            thread = await sent_msg.create_thread(name=f"{g.get('name', 'Game')[:80]} — Outreach", auto_archive_duration=1440)
-                            thread_id = thread.id
-                            await thread.send("🧵 **Outreach Thread Opened!** Click **🎯 Claim Game** above to lock this lead for 2 hours and submit DM proof.")
-                        except Exception:
-                            pass
-
-                    game_record = {
-                        "universe_id": uid,
-                        "place_id": place_id,
-                        "name": g.get("name", "Unknown"),
-                        "creator_id": creator.get("id", 0),
-                        "creator_type": creator.get("type", "User"),
-                        "creator_name": creator.get("name", "Unknown"),
-                        "discord_invite": discord_invite or "None found",
-                        "playing": ccu,
-                        "visits": visits,
-                        "channel_id": target_channel_id,
-                        "message_id": msg_id,
-                        "thread_id": thread_id
-                    }
-                    await db.save_new_game(game_record, sp_value=sp_value)
+            await self.run_scan_pass()
         except Exception as e:
             print(f"[Scanner Error] {e}")
 
@@ -180,6 +194,12 @@ class RoSearchBot(commands.Bot):
         await self.wait_until_ready()
 
 bot = RoSearchBot()
+
+@bot.tree.command(name="forcescan", description="Immediately run a discovery scan pass")
+async def forcescan(interaction: discord.Interaction):
+    await interaction.response.defer(ephemeral=True)
+    result = await bot.run_scan_pass()
+    await interaction.followup.send(result, ephemeral=True)
 
 @bot.tree.command(name="graph", description="View the CCU history graph for a tracked game")
 @app_commands.describe(universe_id="The Universe ID of the tracked game")
