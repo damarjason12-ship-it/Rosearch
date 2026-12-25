@@ -131,7 +131,11 @@ class RoSearchBot(commands.Bot):
         await db.init_db()
         await db.init_gc_table()
         await self.load_extension("claims")
-        await self.load_extension("assistant")
+
+        try:
+            await self.load_extension("assistant")
+        except Exception as e:
+            print(f"[Startup] Assistant extension unavailable: {e}")
 
         # The uploaded deals.py is currently a duplicate database module, not a cog.
         # Leave deals disabled until the real extension is restored.
@@ -168,7 +172,7 @@ class RoSearchBot(commands.Bot):
         creator = g.get("creator", {})
         place_id = g.get("rootPlaceId")
 
-        game_url = rbx._rbx_url("www", f"/games/{place_id}")
+        game_url = rbx._rbx_url("www", f"/games/{place_id}") if place_id else rbx._rbx_url("www", f"/universes/{uid}")
         romonitor_url = f"https://romonitorstats.com/experience/{place_id}/"
         created_str = format_rbx_date(g.get("created"))
         updated_str = format_short_date(g.get("updated"))
@@ -365,4 +369,7 @@ async def on_ready():
     print(f"✅ Logged in as {bot.user} (ID: {bot.user.id})")
 
 
-bot.run(TOKEN)
+if TOKEN and TOKEN != "PASTE_YOUR_TOKEN_HERE":
+    bot.run(TOKEN)
+else:
+    print("[Startup] DISCORD_TOKEN is not configured; bot login skipped.")
