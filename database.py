@@ -89,6 +89,12 @@ async def init_db():
                 review_message_id INTEGER
             )
         """)
+                # Safely migrate older databases
+        gc_columns = await _columns(db, "gc_requests")
+        if "review_message_id" not in gc_columns:
+            await db.execute(
+                "ALTER TABLE gc_requests ADD COLUMN review_message_id INTEGER"
+            )
         await db.commit()
 
 async def init_gc_table():
