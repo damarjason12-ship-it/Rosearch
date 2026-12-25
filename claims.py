@@ -30,11 +30,13 @@ class PersistentClaimView(discord.ui.View):
         if not game:
             return await interaction.response.send_message("❌ Game not found in database.", ephemeral=True)
 
-        if game["status"] == "claimed":
-            return await interaction.response.send_message(
-                f"⏳ Already claimed by <@{game['claimed_by']}> until <t:{game['claim_expires_at']}:R>.",
-                ephemeral=True
-            )
+        if game["status"] == "claimed" and game.get("claim_expires_at"):
+            import time
+            if int(game["claim_expires_at"]) > int(time.time()):
+                return await interaction.response.send_message(
+                    f"⏳ Already claimed by <@{game['claimed_by']}> until <t:{game['claim_expires_at']}:R>.",
+                    ephemeral=True
+                )
         if game["status"] == "verified":
             return await interaction.response.send_message("✅ This game has already been verified!", ephemeral=True)
 
@@ -46,6 +48,8 @@ class PersistentClaimView(discord.ui.View):
             )
 
         expires_at = await db.claim_game(universe_id, interaction.user.id, duration_seconds=7200)
+        if not expires_at:
+            return await interaction.response.send_message("⏳ This game was just claimed by another scout. Try another lead.", ephemeral=True)
 
         embed = interaction.message.embeds[0]
         embed.color = 0xE67E22
@@ -122,7 +126,11 @@ class ClaimsCog(commands.Cog):
             return
 
         id_match = ID_REGEX.search(message.content)
-        has_image = any(att.content_type and att.content_type.startswith("image/") for att in message.attachments)
+        has_image = any(
+            (att.content_type and att.content_type.startswith("image/"))
+            or (att.filename and att.filename.lower().endswith((".png", ".jpg", ".jpeg", ".gif", ".webp")))
+            for att in message.attachments
+        )
 
         if not id_match or not has_image:
             missing = []
@@ -157,6 +165,8 @@ class ClaimsCog(commands.Cog):
 
         if active_claim.get("thread_id"):
             thread = self.bot.get_channel(active_claim["thread_id"])
+            if thread is None:
+                thread = getattr(self.bot, "get_thread", lambda _id: None)(active_claim["thread_id"])
             if thread:
                 await thread.send(f"✅ Proof verified by <@{message.author.id}>! Owner Discord ID: `{owner_discord_id}` (+{sp_reward} SP).")
 
@@ -177,6 +187,8 @@ class ClaimsCog(commands.Cog):
 
             if game.get("thread_id"):
                 thread = self.bot.get_channel(game["thread_id"])
+                if thread is None:
+                    thread = getattr(self.bot, "get_thread", lambda _id: None)(game["thread_id"])
                 if thread:
                     await thread.send(f"⏰ <@{game['claimed_by']}>'s 2-hour claim expired! **{game['name']}** is back up for grabs.")
 
@@ -198,11 +210,15 @@ class ClaimsCog(commands.Cog):
     @app_commands.command(name="setmain", description="Link this alt account to your main Discord account so SP goes to your main")
     @app_commands.describe(main_account_id="Your main Discord User ID")
     async def set_main(self, interaction: discord.Interaction, main_account_id: str):
-        if not main_account_id.isdigit():
+        if not main_account_id.isdigit() or not 17 <= len(main_account_id) <= 20:
             return await interaction.response.send_message(
-                "❌ Please provide a valid numeric Discord User ID.", ephemeral=True
+                "❌ Please provide a valid 17–20 digit Discord User ID.", ephemeral=True
             )
-        await db.set_main_account(interaction.user.id, int(main_account_id))
+        if int(main_account_id) == interaction.user.id:
+            return await interaction.response.send_message("❌ You cannot link an account to itself.", ephemeral=True)
+        linked = await db.set_main_account(interaction.user.id, int(main_account_id))
+        if not linked:
+            return await interaction.response.send_message("❌ That link would create a circular account chain.", ephemeral=True)
         await interaction.response.send_message(
             f"🔗 Linked! All Scout Points you earn on this account will now credit <@{main_account_id}>.",
             ephemeral=True
