@@ -75,7 +75,7 @@ async def init_db():
                 approved_gcs INTEGER NOT NULL DEFAULT 0
             )
         """)
-        await db.execute("""
+                await db.execute("""
             CREATE TABLE IF NOT EXISTS gc_requests (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 scout_id INTEGER NOT NULL,
@@ -89,12 +89,14 @@ async def init_db():
                 review_message_id INTEGER
             )
         """)
-                # Safely migrate older databases
+
+        # Migrate existing databases that don't have this column yet.
         gc_columns = await _columns(db, "gc_requests")
         if "review_message_id" not in gc_columns:
             await db.execute(
                 "ALTER TABLE gc_requests ADD COLUMN review_message_id INTEGER"
             )
+
         await db.commit()
 
 async def init_gc_table():
