@@ -1,4 +1,5 @@
 import re
+import urllib.parse
 import aiohttp
 
 DISCORD_REGEX = re.compile(r"(?:https?://)?(?:www\.)?(?:discord\.gg|discord\.com/invite)/([a-zA-Z0-9-]+)", re.IGNORECASE)
@@ -74,7 +75,8 @@ async def deep_find_discord(session: aiohttp.ClientSession, game: dict) -> str |
     return None
 
 async def search_games_by_keyword(session: aiohttp.ClientSession, keyword: str) -> list[int]:
-    url = f"https://roblox.com{keyword}&pageType=all"
+    encoded_kw = urllib.parse.quote(keyword)
+    url = f"https://roblox.com{encoded_kw}&pageType=all"
     universe_ids = []
     async with session.get(url) as resp:
         if resp.status == 200:
@@ -91,7 +93,6 @@ async def fetch_batch_game_details(session: aiohttp.ClientSession, universe_ids:
     if not universe_ids:
         return []
     results = []
-    # Roblox allows up to 50 universe IDs per request
     for i in range(0, len(universe_ids), 50):
         chunk = ",".join(map(str, universe_ids[i:i+50]))
         url = f"https://roblox.com{chunk}"
