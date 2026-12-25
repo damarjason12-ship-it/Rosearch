@@ -70,13 +70,14 @@ class RoSearchBot(commands.Bot):
 
     async def run_scan_pass(self) -> str:
         if not (NORMAL_CHANNEL_ID or TINY_CHANNEL_ID or PRIORITY_CHANNEL_ID):
-            msg = "⚠️ No channel IDs configured! Set NORMAL_CHANNEL_ID in Bot-Hosting Startup variables."
+            msg = "⚠️ No channel IDs configured! Set `NORMAL_CHANNEL_ID` in Bot-Hosting Startup variables."
             print(msg)
             return msg
 
         keyword = random.choice(SEARCH_KEYWORDS)
         print(f"[Scanner] Scanning keyword: '{keyword}'...")
-        async with aiohttp.ClientSession() as session:
+        timeout = aiohttp.ClientTimeout(total=15)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
             universe_ids = await rbx.search_games_by_keyword(session, keyword)
             print(f"[Scanner] Found {len(universe_ids)} raw universe IDs.")
             new_ids = [uid for uid in universe_ids if not await db.game_exists(uid)]
@@ -93,7 +94,6 @@ class RoSearchBot(commands.Bot):
                 visits = g.get("visits", 0)
                 ratio = votes.get(uid, 0.0)
 
-                # Filter criteria: at least 15 CCU, 5k visits, 60% like ratio
                 if ccu < 15 or visits < 5_000 or ratio < 60.0:
                     continue
 
@@ -117,7 +117,7 @@ class RoSearchBot(commands.Bot):
                     color = 0x2ECC71
 
                 place_id = g.get("rootPlaceId")
-                game_url = "https://www." + f"https://roblox.com{place_id}"
+                game_url = rbx._rbx_url("www", f"/games/{place_id}")
 
                 channel = self.get_channel(target_channel_id)
                 if not channel:
@@ -198,8 +198,12 @@ bot = RoSearchBot()
 @bot.tree.command(name="forcescan", description="Immediately run a discovery scan pass")
 async def forcescan(interaction: discord.Interaction):
     await interaction.response.defer(ephemeral=True)
-    result = await bot.run_scan_pass()
-    await interaction.followup.send(result, ephemeral=True)
+    try:
+        result = await bot.run_scan_pass()
+        await interaction.followup.send(result, ephemeral=True)
+    except Exception as e:
+        print(f"[ForceScan Error] {e}")
+        await interaction.followup.send(f"❌ Scan failed: `{e}`", ephemeral=True)
 
 @bot.tree.command(name="graph", description="View the CCU history graph for a tracked game")
 @app_commands.describe(universe_id="The Universe ID of the tracked game")
