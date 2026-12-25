@@ -12,6 +12,7 @@ import matplotlib.pyplot as plt
 
 import database as db
 import roblox_api as rbx
+from claims import PersistentClaimView
 
 TOKEN = os.getenv("DISCORD_TOKEN", "PASTE_YOUR_TOKEN_HERE")
 NORMAL_CHANNEL_ID = int(os.getenv("NORMAL_CHANNEL_ID", "0"))
@@ -59,6 +60,7 @@ class RoSearchBot(commands.Bot):
 
     async def setup_hook(self):
         await db.init_db()
+        await self.load_extension("claims")
         await self.tree.sync()
         self.auto_scanner.start()
         self.ccu_tracker.start()
@@ -82,14 +84,12 @@ class RoSearchBot(commands.Bot):
                     visits = g.get("visits", 0)
                     ratio = votes.get(uid, 0.0)
 
-                    # Filter criteria: at least 20 CCU, 10k visits, 65% like ratio
                     if ccu < 20 or visits < 10_000 or ratio < 65.0:
                         continue
 
                     discord_invite = await rbx.deep_find_discord(session, g)
                     creator = g.get("creator", {})
 
-                    # Determine tier channel & SP value
                     if ccu >= 500:
                         target_channel_id = PRIORITY_CHANNEL_ID or NORMAL_CHANNEL_ID
                         sp_value = 20
@@ -107,7 +107,35 @@ class RoSearchBot(commands.Bot):
                         color = 0x2ECC71
 
                     place_id = g.get("rootPlaceId")
-                    game_url = "https://roblox.com" + str(place_id)
+                    game_url = "https://www." + "https://roblox.com" + str(place_id)
+
+                    channel = self.get_channel(target_channel_id)
+                    msg_id = None
+                    thread_id = None
+
+                    if channel:
+                        embed = discord.Embed(
+                            title=f"{tier_label} | {g.get('name', 'Unknown')}",
+                            url=game_url,
+                            color=color
+                        )
+                        embed.add_field(name="🟢 CCU", value=f"{ccu:,}", inline=True)
+                        embed.add_field(name="👁️ Visits", value=f"{visits:,}", inline=True)
+                        embed.add_field(name="👍 Like Ratio", value=f"{ratio}%", inline=True)
+                        embed.add_field(name="👤 Creator", value=f"{creator.get('name', 'Unknown')} ({creator.get('type', 'User')})", inline=True)
+                        embed.add_field(name="💬 Discord", value=discord_invite or "None found", inline=True)
+                        embed.add_field(name="⭐ Reward", value=f"{sp_value} SP", inline=True)
+                        embed.set_footer(text=f"Universe ID: {uid} • Place ID: {place_id}")
+
+                        sent_msg = await channel.send(embed=embed, view=PersistentClaimView())
+                        msg_id = sent_msg.id
+
+                        try:
+                            thread = await sent_msg.create_thread(name=f"{g.get('name', 'Game')[:80]} — Outreach", auto_archive_duration=1440)
+                            thread_id = thread.id
+                            await thread.send(f"🧵 **Outreach Thread Opened!** Click **🎯 Claim Game** above to lock this lead for 2 hours and submit DM proof.")
+                        except Exception:
+                            pass
 
                     game_record = {
                         "universe_id": uid,
@@ -118,25 +146,12 @@ class RoSearchBot(commands.Bot):
                         "creator_name": creator.get("name", "Unknown"),
                         "discord_invite": discord_invite or "None found",
                         "playing": ccu,
-                        "visits": visits
+                        "visits": visits,
+                        "channel_id": target_channel_id,
+                        "message_id": msg_id,
+                        "thread_id": thread_id
                     }
                     await db.save_new_game(game_record, sp_value=sp_value)
-
-                    channel = self.get_channel(target_channel_id)
-                    if channel:
-                        embed = discord.Embed(
-                            title=f"{tier_label} | {game_record['name']}",
-                            url=game_url,
-                            color=color
-                        )
-                        embed.add_field(name="🟢 CCU", value=f"{ccu:,}", inline=True)
-                        embed.add_field(name="👁️ Visits", value=f"{visits:,}", inline=True)
-                        embed.add_field(name="👍 Like Ratio", value=f"{ratio}%", inline=True)
-                        embed.add_field(name="👤 Creator", value=f"{game_record['creator_name']} ({game_record['creator_type']})", inline=True)
-                        embed.add_field(name="💬 Discord", value=game_record["discord_invite"], inline=True)
-                        embed.add_field(name="⭐ Reward", value=f"{sp_value} SP", inline=True)
-                        embed.set_footer(text=f"Universe ID: {uid} • Place ID: {place_id}")
-                        await channel.send(embed=embed)
         except Exception as e:
             print(f"[Scanner Error] {e}")
 
