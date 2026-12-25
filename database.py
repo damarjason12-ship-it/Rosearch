@@ -26,6 +26,12 @@ async def init_db():
                 thread_id INTEGER
             )
         """)
+        for col in ("channel_id INTEGER", "message_id INTEGER", "thread_id INTEGER"):
+            try:
+                await db.execute(f"ALTER TABLE games ADD COLUMN {col}")
+            except Exception:
+                pass
+
         await db.execute("""
             CREATE TABLE IF NOT EXISTS ccu_history (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -42,6 +48,23 @@ async def init_db():
                 points INTEGER DEFAULT 0,
                 verified_claims INTEGER DEFAULT 0,
                 approved_gcs INTEGER DEFAULT 0
+            )
+        """)
+        await db.commit()
+
+async def init_gc_table():
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS gc_requests (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                scout_id INTEGER,
+                game_link TEXT,
+                owner_discord_id TEXT,
+                asking_price TEXT,
+                notes TEXT,
+                status TEXT DEFAULT 'pending',
+                reviewed_by INTEGER,
+                created_at INTEGER
             )
         """)
         await db.commit()
@@ -123,7 +146,6 @@ async def verify_claim(universe_id: int, scout_id: int, sp_reward: int):
             "UPDATE games SET status = 'verified' WHERE universe_id = ?",
             (universe_id,)
         )
-        # Credit main account if alt is linked
         async with db.execute("SELECT main_account_id FROM scouts WHERE discord_id = ?", (scout_id,)) as cursor:
             row = await cursor.fetchone()
             target_id = row[0] if (row and row[0]) else scout_id
@@ -158,50 +180,6 @@ async def get_scout_profile(discord_id: int) -> dict:
                 return data
             return {"discord_id": discord_id, "main_account_id": None, "points": 0, "verified_claims": 0, "approved_gcs": 0}
 
-async def log_ccu_snapshot(universe_id: int, ccu: int, visits: int):
-    now = int(time.time())
-    async with aiosqlite.connect(DB_PATH) as db:
-        await db.execute(
-            "INSERT INTO ccu_history (universe_id, ccu, visits, timestamp) VALUES (?, ?, ?, ?)",
-            (universe_id, ccu, visits, now)
-        )
-        await db.execute(
-            "UPDATE games SET last_ccu = ?, last_visits = ? WHERE universe_id = ?",
-            (ccu, visits, universe_id)
-        )
-        await db.commit()
-
-async def get_tracked_universes() -> list[int]:
-    async with aiosqlite.connect(DB_PATH) as db:
-        async with db.execute("SELECT universe_id FROM games") as cursor:
-            rows = await cursor.fetchall()
-            return [r[0] for r in rows]
-
-async def get_ccu_history(universe_id: int, limit: int = 48) -> list[tuple]:
-    async with aiosqlite.connect(DB_PATH) as db:
-        async with db.execute(
-            "SELECT timestamp, ccu FROM ccu_history WHERE universe_id = ? ORDER BY timestamp DESC LIMIT ?",
-            (universe_id, limit)
-        ) as cursor:
-            rows = await cursor.fetchall()
-            return list(reversed(rows))
-async def init_gc_table():
-    async with aiosqlite.connect(DB_PATH) as db:
-        await db.execute("""
-            CREATE TABLE IF NOT EXISTS gc_requests (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                scout_id INTEGER,
-                game_link TEXT,
-                owner_discord_id TEXT,
-                asking_price TEXT,
-                notes TEXT,
-                status TEXT DEFAULT 'pending',
-                reviewed_by INTEGER,
-                created_at INTEGER
-            )
-        """)
-        await db.commit()
-
 async def create_gc_request(scout_id: int, game_link: str, owner_discord_id: str, asking_price: str, notes: str) -> int:
     now = int(time.time())
     async with aiosqlite.connect(DB_PATH) as db:
@@ -233,7 +211,6 @@ async def resolve_gc_request(req_id: int, status: str, reviewer_id: int, bonus_s
         )
 
         if status == "approved":
-            # Credit main account if alt is linked
             async with db.execute("SELECT main_account_id FROM scouts WHERE discord_id = ?", (scout_id,)) as cursor:
                 m_row = await cursor.fetchone()
                 target_id = m_row[0] if (m_row and m_row[0]) else scout_id
@@ -259,3 +236,29 @@ async def get_leaderboard(limit: int = 10) -> list[dict]:
         """, (limit,)) as cursor:
             rows = await cursor.fetchall()
             return [dict(r) for r in rows]
+
+async def log_ccu_snapshot(universe_id: int, ccu: int, visits: int):
+now = int(time.time())
+async with aiosqlite.connect(DB_PATH) as db:
+await db.execute(
+"INSERT INTO ccu_history (universe_id, ccu, visits, timestamp) VALUES (?, ?, ?, ?)",
+(universe_id, ccu, visits, now)
+)
+await db.execute(
+"UPDATE games SET last_ccu = ?, last_visits = ? WHERE universe_id = ?",
+(ccu, visits, universe_id)
+)
+await db.commit()
+async def get_tracked_universes() -> list[int]:
+async with aiosqlite.connect(DB_PATH) as db:
+async with db.execute("SELECT universe_id FROM games") as cursor:
+rows = await cursor.fetchall()
+return [r[0] for r in rows]
+async def get_ccu_history(universe_id: int, limit: int = 48) -> list[tuple]:
+async with aiosqlite.connect(DB_PATH) as db:
+async with db.execute(
+"SELECT timestamp, ccu FROM ccu_history WHERE universe_id = ? ORDER BY timestamp DESC LIMIT ?",
+(universe_id, limit)
+) as cursor:
+rows = await cursor.fetchall()
+return list(reversed(rows))
