@@ -250,6 +250,7 @@ class RoSearchBot(commands.Bot):
         await db.save_new_game(game_record, sp_value=sp_value)
         return True
 
+
     async def run_scan_pass(self, max_posts_per_pass: int = 1) -> str:
         if not (NORMAL_CHANNEL_ID or TINY_CHANNEL_ID or PRIORITY_CHANNEL_ID):
             msg = "⚠️ No channel IDs configured! Set `NORMAL_CHANNEL_ID` in Bot-Hosting Startup variables."
@@ -257,79 +258,105 @@ class RoSearchBot(commands.Bot):
             return msg
 
         keyword = random.choice(SEARCH_KEYWORDS)
-print(f"[Scanner] Scanning RoMonitor + Roblox for '{keyword}'...")
-timeout = aiohttp.ClientTimeout(total=20)
-async with aiohttp.ClientSession(timeout=timeout) as session:
-universe_ids = await rbx.search_games_by_keyword(session, keyword)
-print(f"[Scanner] Found {len(universe_ids)} raw universe IDs.")
-new_ids = [uid for uid in universe_ids if not await db.game_exists(uid)]
-if not new_ids:
-return f"Scanned {keyword} ({len(universe_ids)} games checked), all already tracked."
-random.shuffle(new_ids)
-games = await rbx.fetch_batch_game_details(session, new_ids[:50])
-votes = await rbx.fetch_batch_votes(session, new_ids[:50])
-posted_count = 0
-for g in games:
-if posted_count >= max_posts_per_pass:
-break
-uid = g["id"]
-ccu = g.get("playing", 0)
-visits = g.get("visits", 0)
-vote_info = votes.get(uid, {"up": 0, "down": 0, "ratio": 0.0})
-ratio = vote_info["ratio"]
-if ccu < 15 or visits < 5_000 or ratio < 55.0:
-continue
-channel = self._pick_channel(ccu)
-if not channel:
-print("[Scanner Error] Configured channel ID could not be resolved.")
-continue
-if await self.build_and_post_lead(session, g, vote_info, channel):
-posted_count += 1
-return f"✅ Scanned RoMonitor + Roblox ({keyword}) — posted {posted_count} new discovery!"
-@tasks.loop(minutes=2)
-async def auto_scanner(self):
-try:
-await self.run_scan_pass(max_posts_per_pass=1)
-except Exception as e:
-print(f"[Scanner Error] {e}")
-@auto_scanner.before_loop
-async def before_scanner(self):
-await self.wait_until_ready()
-@tasks.loop(minutes=30)
-async def ccu_tracker(self):
-try:
-tracked_ids = await db.get_tracked_universes()
-if not tracked_ids:
-return
-async with aiohttp.ClientSession() as session:
-games = await rbx.fetch_batch_game_details(session, tracked_ids)
-for g in games:
-await db.log_ccu_snapshot(g["id"], g.get("playing", 0), g.get("visits", 0))
-except Exception as e:
-print(f"[CCU Tracker Error] {e}")
-@ccu_tracker.before_loop
-async def before_tracker(self):
-await self.wait_until_ready()
+        print(f"[Scanner] Scanning RoMonitor + Roblox for '{keyword}'...")
+        timeout = aiohttp.ClientTimeout(total=20)
+
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            universe_ids = await rbx.search_games_by_keyword(session, keyword)
+            print(f"[Scanner] Found {len(universe_ids)} raw universe IDs.")
+
+            new_ids = [uid for uid in universe_ids if not await db.game_exists(uid)]
+            if not new_ids:
+                return f"Scanned {keyword} ({len(universe_ids)} games checked), all already tracked."
+
+            random.shuffle(new_ids)
+            games = await rbx.fetch_batch_game_details(session, new_ids[:50])
+            votes = await rbx.fetch_batch_votes(session, new_ids[:50])
+            posted_count = 0
+
+            for g in games:
+                if posted_count >= max_posts_per_pass:
+                    break
+
+                uid = g["id"]
+                ccu = g.get("playing", 0)
+                visits = g.get("visits", 0)
+                vote_info = votes.get(uid, {"up": 0, "down": 0, "ratio": 0.0})
+                ratio = vote_info["ratio"]
+
+                if ccu < 15 or visits < 5_000 or ratio < 55.0:
+                    continue
+
+                channel = self._pick_channel(ccu)
+                if not channel:
+                    print("[Scanner Error] Configured channel ID could not be resolved.")
+                    continue
+
+                if await self.build_and_post_lead(session, g, vote_info, channel):
+                    posted_count += 1
+
+        return f"✅ Scanned RoMonitor + Roblox ({keyword}) — posted {posted_count} new discovery!"
+
+    @tasks.loop(minutes=2)
+    async def auto_scanner(self):
+        try:
+            await self.run_scan_pass(max_posts_per_pass=1)
+        except Exception as e:
+            print(f"[Scanner Error] {e}")
+
+    @auto_scanner.before_loop
+    async def before_scanner(self):
+        await self.wait_until_ready()
+
+    @tasks.loop(minutes=30)
+    async def ccu_tracker(self):
+        try:
+            tracked_ids = await db.get_tracked_universes()
+            if not tracked_ids:
+                return
+
+            async with aiohttp.ClientSession() as session:
+                games = await rbx.fetch_batch_game_details(session, tracked_ids)
+                for g in games:
+                    await db.log_ccu_snapshot(
+                        g["id"], g.get("playing", 0), g.get("visits", 0)
+                    )
+        except Exception as e:
+            print(f"[CCU Tracker Error] {e}")
+
+    @ccu_tracker.before_loop
+    async def before_tracker(self):
+        await self.wait_until_ready()
+
+
 bot = RoSearchBot()
+
+
 @bot.tree.command(name="forcescan", description="Immediately run a RoMonitor + Roblox discovery scan")
 async def forcescan(interaction: discord.Interaction):
-await interaction.response.defer(ephemeral=True)
-try:
-result = await bot.run_scan_pass(max_posts_per_pass=1)
-await interaction.followup.send(result, ephemeral=True)
-except Exception as e:
-print(f"[ForceScan Error] {e}")
-await interaction.followup.send(f"❌ Scan failed: {e}", ephemeral=True)
+    await interaction.response.defer(ephemeral=True)
+    try:
+        result = await bot.run_scan_pass(max_posts_per_pass=1)
+        await interaction.followup.send(result, ephemeral=True)
+    except Exception as e:
+        print(f"[ForceScan Error] {e}")
+        await interaction.followup.send(f"❌ Scan failed: {e}", ephemeral=True)
+
+
 @bot.tree.command(name="graph", description="View the CCU history & forecast graph for a tracked game")
 @app_commands.describe(universe_id="The Universe ID of the tracked game")
 async def graph(interaction: discord.Interaction, universe_id: int):
-await interaction.response.defer()
-history = await db.get_ccu_history(universe_id)
-game = await db.get_game(universe_id)
-ccu = game["last_ccu"] if game else (history[-1][1] if history else 50)
-chart_file = build_forecast_chart(history, universe_id, ccu)
-await interaction.followup.send(file=chart_file)
+    await interaction.response.defer()
+    history = await db.get_ccu_history(universe_id)
+    game = await db.get_game(universe_id)
+    ccu = game["last_ccu"] if game else (history[-1][1] if history else 50)
+    chart_file = build_forecast_chart(history, universe_id, ccu)
+    await interaction.followup.send(file=chart_file)
+
+
 @bot.event
 async def on_ready():
-print(f"✅ Logged in as {bot.user} (ID: {bot.user.id})")
+    print(f"✅ Logged in as {bot.user} (ID: {bot.user.id})")
+
+
 bot.run(TOKEN)
