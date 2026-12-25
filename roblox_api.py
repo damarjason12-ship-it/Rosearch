@@ -8,10 +8,10 @@ def extract_discord_invite(text: str | None) -> str | None:
     if not text:
         return None
     match = DISCORD_REGEX.search(text)
-    return f"https://discord.gg{match.group(1)}" if match else None
+    return "https://discord.gg" + match.group(1) if match else None
 
 async def get_game_social_discord(session: aiohttp.ClientSession, universe_id: int) -> str | None:
-    url = f"https://roblox.com{universe_id}/social-links/list"
+    url = "https://games." + f"https://roblox.com{universe_id}/social-links/list"
     async with session.get(url) as resp:
         if resp.status == 200:
             data = await resp.json()
@@ -42,7 +42,7 @@ async def deep_find_discord(session: aiohttp.ClientSession, game: dict) -> str |
 
     # 3. If Group-owned, check Group description, shout, and other group games
     if creator_type == "Group":
-        group_url = f"https://roblox.com{creator_id}"
+        group_url = "https://groups." + f"https://roblox.com{creator_id}"
         async with session.get(group_url) as resp:
             if resp.status == 200:
                 g_data = await resp.json()
@@ -50,7 +50,7 @@ async def deep_find_discord(session: aiohttp.ClientSession, game: dict) -> str |
                 if invite:
                     return invite
 
-        other_games_url = f"https://roblox.com{creator_id}/games?accessFilter=Public&limit=10"
+        other_games_url = "https://games." + f"https://roblox.com{creator_id}/games?accessFilter=Public&limit=10"
         async with session.get(other_games_url) as resp:
             if resp.status == 200:
                 og_data = await resp.json()
@@ -62,7 +62,7 @@ async def deep_find_discord(session: aiohttp.ClientSession, game: dict) -> str |
 
     # 4. If User-owned, check their other public games
     elif creator_type == "User":
-        user_games_url = f"https://roblox.com{creator_id}/games?accessFilter=Public&limit=10"
+        user_games_url = "https://games." + f"https://roblox.com{creator_id}/games?accessFilter=Public&limit=10"
         async with session.get(user_games_url) as resp:
             if resp.status == 200:
                 ug_data = await resp.json()
@@ -76,7 +76,7 @@ async def deep_find_discord(session: aiohttp.ClientSession, game: dict) -> str |
 
 async def search_games_by_keyword(session: aiohttp.ClientSession, keyword: str) -> list[int]:
     encoded_kw = urllib.parse.quote(keyword)
-    url = f"https://roblox.com{encoded_kw}&pageType=all"
+    url = "https://apis." + f"https://roblox.com{encoded_kw}&pageType=all"
     universe_ids = []
     async with session.get(url) as resp:
         if resp.status == 200:
@@ -95,7 +95,7 @@ async def fetch_batch_game_details(session: aiohttp.ClientSession, universe_ids:
     results = []
     for i in range(0, len(universe_ids), 50):
         chunk = ",".join(map(str, universe_ids[i:i+50]))
-        url = f"https://roblox.com{chunk}"
+        url = "https://games." + f"https://roblox.com{chunk}"
         async with session.get(url) as resp:
             if resp.status == 200:
                 data = await resp.json()
@@ -108,7 +108,7 @@ async def fetch_batch_votes(session: aiohttp.ClientSession, universe_ids: list[i
         return ratios
     for i in range(0, len(universe_ids), 50):
         chunk = ",".join(map(str, universe_ids[i:i+50]))
-        url = f"https://roblox.com{chunk}"
+        url = "https://games." + f"https://roblox.com{chunk}"
         async with session.get(url) as resp:
             if resp.status == 200:
                 data = await resp.json()
