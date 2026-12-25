@@ -1,9 +1,13 @@
 import re
+import uuid
 import urllib.parse
 import aiohttp
 
 DISCORD_REGEX = re.compile(r"(?:https?://)?(?:www\.)?(?:discord\.gg|discord\.com/invite)/([a-zA-Z0-9-]+)", re.IGNORECASE)
-HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
+HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    "Accept": "application/json"
+}
 
 def _rbx_url(subdomain: str, path: str) -> str:
     return f"https://{subdomain}.roblox.com{path}"
@@ -76,8 +80,11 @@ async def deep_find_discord(session: aiohttp.ClientSession, game: dict) -> str |
 
 async def search_games_by_keyword(session: aiohttp.ClientSession, keyword: str) -> list[int]:
     encoded_kw = urllib.parse.quote(keyword)
-    url = _rbx_url("apis", f"/search-api/omni-search?searchQuery={encoded_kw}&pageType=all")
+    session_id = str(uuid.uuid4())
     universe_ids = []
+
+    # 1. Omni-search API with required sessionId
+    url = _rbx_url("apis", f"/search-api/omni-search?searchQuery={encoded_kw}&pageType=all&sessionId={session_id}")
     async with session.get(url, headers=HEADERS) as resp:
         if resp.status == 200:
             data = await resp.json()
@@ -88,7 +95,20 @@ async def search_games_by_keyword(session: aiohttp.ClientSession, keyword: str) 
                         if uid:
                             universe_ids.append(uid)
         else:
-            print(f"[Roblox Search Warning] Status {resp.status} for keyword '{keyword}'")
+            print(f"[Roblox Omni-Search Warning] Status {resp.status} for '{keyword}'")
+
+    # 2. Fallback: Explore API sorts if omni-search returned 0
+    if not universe_ids:
+        explore_url = _rbx_url("apis", f"/explore-api/v1/get-sorts?sessionId={session_id}")
+        async with session.get(explore_url, headers=HEADERS) as resp:
+            if resp.status == 200:
+                edata = await resp.json()
+                for sort in edata.get("sorts", []):
+                    for game in sort.get("games", []):
+                        uid = game.get("universeId")
+                        if uid:
+                            universe_ids.append(uid)
+
     return list(set(universe_ids))
 
 async def resolve_universe_id(session: aiohttp.ClientSession, query: str) -> int | None:
