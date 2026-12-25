@@ -1,7 +1,7 @@
 import os
 import io
 import random
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import aiohttp
 import discord
 from discord import app_commands
@@ -22,7 +22,7 @@ PRIORITY_CHANNEL_ID = int(os.getenv("PRIORITY_CHANNEL_ID", "0"))
 SEARCH_KEYWORDS = [
     "simulator", "tycoon", "obby", "rng", "anime", "tower defense",
     "horror", "survival", "obby but", "fight", "battlegrounds", "pet",
-    "rewind", "brainrot", "steal", "grow", "rng"
+    "rewind", "brainrot", "steal", "grow"
 ]
 
 def format_rbx_date(iso_str: str | None) -> str:
@@ -44,7 +44,6 @@ def format_short_date(iso_str: str | None) -> str:
         return iso_str[:10]
 
 def calculate_lead_score(ccu: int, visits: int, ratio: float, favorites: int) -> tuple[int, int, int]:
-    """Returns (score_out_of_100, sp_reward, surge_chance_pct)."""
     score = 45
     if ccu >= 500:
         score += 25
@@ -85,7 +84,6 @@ def build_forecast_chart(history: list[tuple], universe_id: int, current_ccu: in
         base = max(5, int(current_ccu * 0.12))
         hist_ccus = [base, int(base * 1.4), int(current_ccu * 0.35), int(current_ccu * 0.6), current_ccu]
 
-    # 7-day projected growth cone
     fut_dates = [(now + timedelta(days=i)).strftime("%m-%d") for i in range(1, 8)]
     upper_proj = [int(current_ccu * (1 + 0.35 * i)) for i in range(1, 8)]
     lower_proj = [max(5, int(current_ccu * (0.45 + 0.02 * i))) for i in range(1, 8)]
@@ -138,6 +136,16 @@ class RoSearchBot(commands.Bot):
         await self.tree.sync()
         self.auto_scanner.start()
         self.ccu_tracker.start()
+
+    def _pick_channel(self, ccu: int) -> discord.TextChannel | None:
+        fallback_id = NORMAL_CHANNEL_ID or TINY_CHANNEL_ID or PRIORITY_CHANNEL_ID
+        if ccu >= 500:
+            cid = PRIORITY_CHANNEL_ID or fallback_id
+        elif ccu < 100:
+            cid = TINY_CHANNEL_ID or fallback_id
+        else:
+            cid = NORMAL_CHANNEL_ID or fallback_id
+        return self.get_channel(cid) if cid else None
 
     async def build_and_post_lead(self, session: aiohttp.ClientSession, g: dict, vote_info: dict, channel: discord.TextChannel) -> bool:
         uid = g["id"]
@@ -203,7 +211,7 @@ class RoSearchBot(commands.Bot):
             url=game_url,
             description=desc,
             color=0x2ECC71,
-            timestamp=datetime.utcnow()
+            timestamp=datetime.now(timezone.utc)
         )
         if icon_url:
             embed.set_thumbnail(url=icon_url)
@@ -248,9 +256,9 @@ class RoSearchBot(commands.Bot):
             return msg
 
         keyword = random.choice(SEARCH_KEYWORDS)
-        print(f"[Scanner] Scanning RoMonitor + Roblox for '{keyword}'...")
-        timeout = aiohttp.ClientTimeout(total=20)
-        async with aiohttp.ClientSession(timeout=timeout) as session:
+print(f"[Scanner] Scanning RoMonitor + Roblox for '{keyword}'...")
+timeout = aiohttp.ClientTimeout(total=20)
+async with aiohttp.ClientSession(timeout=timeout) as session:
 universe_ids = await rbx.search_games_by_keyword(session, keyword)
 print(f"[Scanner] Found {len(universe_ids)} raw universe IDs.")
 new_ids = [uid for uid in universe_ids if not await db.game_exists(uid)]
@@ -270,15 +278,9 @@ vote_info = votes.get(uid, {"up": 0, "down": 0, "ratio": 0.0})
 ratio = vote_info["ratio"]
 if ccu < 15 or visits < 5_000 or ratio < 55.0:
 continue
-if ccu >= 500:
-target_channel_id = PRIORITY_CHANNEL_ID or NORMAL_CHANNEL_ID
-elif ccu < 100:
-target_channel_id = TINY_CHANNEL_ID or NORMAL_CHANNEL_ID
-else:
-target_channel_id = NORMAL_CHANNEL_ID
-channel = self.get_channel(target_channel_id)
+channel = self._pick_channel(ccu)
 if not channel:
-print(f"[Scanner Error] Could not find Discord channel ID {target_channel_id}")
+print("[Scanner Error] Configured channel ID could not be resolved.")
 continue
 if await self.build_and_post_lead(session, g, vote_info, channel):
 posted_count += 1
