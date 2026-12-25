@@ -1,163 +1,265 @@
-import os
-import re
-import discord
-from discord import app_commands
-from discord.ext import commands
-import database as db
+import aiosqlite
+import time
 
-GC_REVIEW_CHANNEL_ID = int(os.getenv("GC_REVIEW_CHANNEL_ID", "0"))
-GC_APPROVAL_BONUS_SP = 100
+DB_PATH = "rosearch.db"
 
-class PersistentGCReviewView(discord.ui.View):
-    def __init__(self):
-        super().__init__(timeout=None)
-
-    def _extract_request_id(self, interaction: discord.Interaction) -> int | None:
-        if not interaction.message or not interaction.message.embeds:
-            return None
-        footer = interaction.message.embeds[0].footer.text or ""
-        match = re.search(r"GC Request #(\d+)", footer)
-        return int(match.group(1)) if match else None
-
-    @discord.ui.button(label="✅ Approve GC (+100 SP)", style=discord.ButtonStyle.green, custom_id="rosearch:gc_approve")
-    async def approve_gc(self, interaction: discord.Interaction, button: discord.ui.Button):
-        if not interaction.user.guild_permissions.manage_guild:
-            return await interaction.response.send_message("❌ Only admins/staff can review GC requests.", ephemeral=True)
-
-        req_id = self._extract_request_id(interaction)
-        if not req_id:
-            return await interaction.response.send_message("❌ Request ID missing.", ephemeral=True)
-
-        req = await db.get_gc_request(req_id)
-        if not req or req["status"] != "pending":
-            return await interaction.response.send_message("⚠️ This GC request has already been reviewed.", ephemeral=True)
-
-        await db.resolve_gc_request(req_id, "approved", interaction.user.id, bonus_sp=GC_APPROVAL_BONUS_SP)
-
-        embed = interaction.message.embeds[0]
-        embed.color = 0x2ECC71
-        embed.add_field(name="✅ Decision", value=f"Approved by <@{interaction.user.id}> (+{GC_APPROVAL_BONUS_SP} SP)", inline=False)
-
-        disabled_view = discord.ui.View()
-        disabled_view.add_item(discord.ui.Button(label="✅ Approved", style=discord.ButtonStyle.success, disabled=True))
-        await interaction.message.edit(embed=embed, view=disabled_view)
-
-        # Notify scout via DM
-        scout = interaction.client.get_user(req["scout_id"])
-        if scout:
-            try:
-                await scout.send(f"🎉 Your **GC Request #{req_id}** (`{req['game_link']}`) was **APPROVED**! `+{GC_APPROVAL_BONUS_SP} SP` has been added to your Scout profile.")
-            except discord.Forbidden:
-                pass
-
-        await interaction.response.send_message(f"✅ Approved GC Request #{req_id} and awarded +{GC_APPROVAL_BONUS_SP} SP.", ephemeral=True)
-
-    @discord.ui.button(label="❌ Deny", style=discord.ButtonStyle.red, custom_id="rosearch:gc_deny")
-    async def deny_gc(self, interaction: discord.Interaction, button: discord.ui.Button):
-        if not interaction.user.guild_permissions.manage_guild:
-            return await interaction.response.send_message("❌ Only admins/staff can review GC requests.", ephemeral=True)
-
-        req_id = self._extract_request_id(interaction)
-        if not req_id:
-            return await interaction.response.send_message("❌ Request ID missing.", ephemeral=True)
-
-        req = await db.get_gc_request(req_id)
-        if not req or req["status"] != "pending":
-            return await interaction.response.send_message("⚠️ This GC request has already been reviewed.", ephemeral=True)
-
-        await db.resolve_gc_request(req_id, "denied", interaction.user.id)
-
-        embed = interaction.message.embeds[0]
-        embed.color = 0xE74C3C
-        embed.add_field(name="❌ Decision", value=f"Denied by <@{interaction.user.id}>", inline=False)
-
-        disabled_view = discord.ui.View()
-        disabled_view.add_item(discord.ui.Button(label="❌ Denied", style=discord.ButtonStyle.danger, disabled=True))
-        await interaction.message.edit(embed=embed, view=disabled_view)
-
-        scout = interaction.client.get_user(req["scout_id"])
-        if scout:
-            try:
-                await scout.send(f"❌ Your **GC Request #{req_id}** (`{req['game_link']}`) was **DENIED** by staff.")
-            except discord.Forbidden:
-                pass
-
-        await interaction.response.send_message(f"❌ Denied GC Request #{req_id}.", ephemeral=True)
-
-class DealsCog(commands.Cog):
-    def __init__(self, bot: commands.Bot):
-        self.bot = bot
-
-    @app_commands.command(name="gcrequest", description="Submit a game owner group chat deal for acquisition approval")
-    @app_commands.describe(
-        game_link="Full Roblox game link",
-        owner_discord_id="The game owner's numeric Discord ID",
-        asking_price="Owner's asking price (e.g., 150k Robux / $500 / Negotiable)",
-        notes="Revenue, CCU stability, or extra context for admins"
-    )
-    async def gc_request(
-        self,
-        interaction: discord.Interaction,
-        game_link: str,
-        owner_discord_id: str,
-        asking_price: str,
-        notes: str = "None"
-    ):
-        if not owner_discord_id.isdigit():
-            return await interaction.response.send_message("❌ `owner_discord_id` must be a numeric Discord User ID.", ephemeral=True)
-
-        review_channel = self.bot.get_channel(GC_REVIEW_CHANNEL_ID)
-        if not review_channel:
-            return await interaction.response.send_message("⚠️ `GC_REVIEW_CHANNEL_ID` is not configured yet. Ask an admin to set it.", ephemeral=True)
-
-        req_id = await db.create_gc_request(
-            scout_id=interaction.user.id,
-            game_link=game_link,
-            owner_discord_id=owner_discord_id,
-            asking_price=asking_price,
-            notes=notes
-        )
-
-        embed = discord.Embed(
-            title="🤝 New Group Chat Acquisition Request",
-            url=game_link if game_link.startswith("http") else None,
-            color=0xF39C12
-        )
-        embed.add_field(name="🕵️ Scout", value=f"<@{interaction.user.id}> (`{interaction.user.id}`)", inline=True)
-        embed.add_field(name="👑 Owner ID", value=f"`{owner_discord_id}`", inline=True)
-        embed.add_field(name="💰 Asking Price", value=asking_price, inline=True)
-        embed.add_field(name="🎮 Game Link", value=game_link, inline=False)
-        embed.add_field(name="📝 Notes", value=notes, inline=False)
-        embed.set_footer(text=f"GC Request #{req_id}")
-
-        await review_channel.send(embed=embed, view=PersistentGCReviewView())
-        await interaction.response.send_message(
-            f"✅ Submitted **GC Request #{req_id}** to staff! You'll get a DM and **+{GC_APPROVAL_BONUS_SP} SP** once approved.",
-            ephemeral=True
-        )
-
-    @app_commands.command(name="leaderboard", description="View the top RoSearch scouts ranked by Scout Points")
-    async def leaderboard(self, interaction: discord.Interaction):
-        top_scouts = await db.get_leaderboard(limit=10)
-        if not top_scouts:
-            return await interaction.response.send_message("📉 No scouts on the leaderboard yet!", ephemeral=True)
-
-        lines = []
-        medals = ["🥇", "🥈", "🥉"]
-        for idx, s in enumerate(top_scouts, start=1):
-            prefix = medals[idx - 1] if idx <= 3 else f"**#{idx}**"
-            lines.append(
-                f"{prefix} <@{s['discord_id']}> — **{s['points']:,} SP** "
-                f"(`{s['verified_claims']}` claims • `{s['approved_gcs']}` GCs)"
+async def init_db():
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS games (
+                universe_id INTEGER PRIMARY KEY,
+                place_id INTEGER,
+                name TEXT,
+                creator_id INTEGER,
+                creator_type TEXT,
+                creator_name TEXT,
+                discord_invite TEXT,
+                status TEXT DEFAULT 'unclaimed',
+                claimed_by INTEGER,
+                claim_expires_at INTEGER,
+                sp_value INTEGER DEFAULT 10,
+                first_seen INTEGER,
+                last_ccu INTEGER DEFAULT 0,
+                last_visits INTEGER DEFAULT 0,
+                channel_id INTEGER,
+                message_id INTEGER,
+                thread_id INTEGER
             )
+        """)
+        # Auto-migrate if an older rosearch.db exists
+        for col in ("channel_id INTEGER", "message_id INTEGER", "thread_id INTEGER"):
+            try:
+                await db.execute(f"ALTER TABLE games ADD COLUMN {col}")
+            except Exception:
+                pass
 
-        embed = discord.Embed(
-            title="🏆 RoSearch Scout Leaderboard",
-            description="\n".join(lines),
-            color=0xF1C40F
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS ccu_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                universe_id INTEGER,
+                ccu INTEGER,
+                visits INTEGER,
+                timestamp INTEGER
+            )
+        """)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS scouts (
+                discord_id INTEGER PRIMARY KEY,
+                main_account_id INTEGER,
+                points INTEGER DEFAULT 0,
+                verified_claims INTEGER DEFAULT 0,
+                approved_gcs INTEGER DEFAULT 0
+            )
+        """)
+        await db.commit()
+
+async def init_gc_table():
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS gc_requests (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                scout_id INTEGER,
+                game_link TEXT,
+                owner_discord_id TEXT,
+                asking_price TEXT,
+                notes TEXT,
+                status TEXT DEFAULT 'pending',
+                reviewed_by INTEGER,
+                created_at INTEGER
+            )
+        """)
+        await db.commit()
+
+async def game_exists(universe_id: int) -> bool:
+    async with aiosqlite.connect(DB_PATH) as db:
+        async with db.execute("SELECT 1 FROM games WHERE universe_id = ?", (universe_id,)) as cursor:
+            return await cursor.fetchone() is not None
+
+async def save_new_game(data: dict, sp_value: int = 10):
+    now = int(time.time())
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("""
+            INSERT OR IGNORE INTO games 
+            (universe_id, place_id, name, creator_id, creator_type, creator_name, discord_invite, sp_value, first_seen, last_ccu, last_visits, channel_id, message_id, thread_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (
+            data["universe_id"], data["place_id"], data["name"],
+            data["creator_id"], data["creator_type"], data["creator_name"],
+            data["discord_invite"], sp_value, now, data["playing"], data["visits"],
+            data.get("channel_id"), data.get("message_id"), data.get("thread_id")
+        ))
+        await db.execute(
+            "INSERT INTO ccu_history (universe_id, ccu, visits, timestamp) VALUES (?, ?, ?, ?)",
+            (data["universe_id"], data["playing"], data["visits"], now)
         )
-        await interaction.response.send_message(embed=embed)
+        await db.commit()
 
-async def setup(bot: commands.Bot):
-    bot.add_view(PersistentGCReviewView())
-    await bot.add_cog(DealsCog(bot))
+async def get_game(universe_id: int) -> dict | None:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute("SELECT * FROM games WHERE universe_id = ?", (universe_id,)) as cursor:
+            row = await cursor.fetchone()
+            return dict(row) if row else None
+
+async def claim_game(universe_id: int, scout_id: int, duration_seconds: int = 7200) -> int:
+    expires_at = int(time.time()) + duration_seconds
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "UPDATE games SET status = 'claimed', claimed_by = ?, claim_expires_at = ? WHERE universe_id = ?",
+            (scout_id, expires_at, universe_id)
+        )
+        await db.commit()
+    return expires_at
+
+async def get_active_claim_for_user(scout_id: int) -> dict | None:
+    now = int(time.time())
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            "SELECT * FROM games WHERE status = 'claimed' AND claimed_by = ? AND claim_expires_at > ? ORDER BY claim_expires_at ASC LIMIT 1",
+            (scout_id, now)
+        ) as cursor:
+            row = await cursor.fetchone()
+            return dict(row) if row else None
+
+async def get_expired_claims() -> list[dict]:
+    now = int(time.time())
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            "SELECT * FROM games WHERE status = 'claimed' AND claim_expires_at <= ?",
+            (now,)
+        ) as cursor:
+            rows = await cursor.fetchall()
+            return [dict(r) for r in rows]
+
+async def reset_expired_claim(universe_id: int):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "UPDATE games SET status = 'unclaimed', claimed_by = NULL, claim_expires_at = NULL WHERE universe_id = ?",
+            (universe_id,)
+        )
+        await db.commit()
+
+async def verify_claim(universe_id: int, scout_id: int, sp_reward: int):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "UPDATE games SET status = 'verified' WHERE universe_id = ?",
+            (universe_id,)
+        )
+        async with db.execute("SELECT main_account_id FROM scouts WHERE discord_id = ?", (scout_id,)) as cursor:
+            row = await cursor.fetchone()
+            target_id = row[0] if (row and row[0]) else scout_id
+
+        await db.execute("""
+            INSERT INTO scouts (discord_id, points, verified_claims)
+            VALUES (?, ?, 1)
+            ON CONFLICT(discord_id) DO UPDATE SET
+                points = points + ?,
+                verified_claims = verified_claims + 1
+        """, (target_id, sp_reward, sp_reward))
+        await db.commit()
+
+async def set_main_account(alt_id: int, main_id: int):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("""
+            INSERT INTO scouts (discord_id, main_account_id)
+            VALUES (?, ?)
+            ON CONFLICT(discord_id) DO UPDATE SET main_account_id = ?
+        """, (alt_id, main_id, main_id))
+        await db.commit()
+
+async def get_scout_profile(discord_id: int) -> dict:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute("SELECT * FROM scouts WHERE discord_id = ?", (discord_id,)) as cursor:
+            row = await cursor.fetchone()
+            if row:
+                data = dict(row)
+                if data.get("main_account_id"):
+                    return await get_scout_profile(data["main_account_id"])
+                return data
+            return {"discord_id": discord_id, "main_account_id": None, "points": 0, "verified_claims": 0, "approved_gcs": 0}
+
+async def create_gc_request(scout_id: int, game_link: str, owner_discord_id: str, asking_price: str, notes: str) -> int:
+    now = int(time.time())
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute("""
+            INSERT INTO gc_requests (scout_id, game_link, owner_discord_id, asking_price, notes, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+        """, (scout_id, game_link, owner_discord_id, asking_price, notes, now))
+        await db.commit()
+        return cursor.lastrowid
+
+async def get_gc_request(req_id: int) -> dict | None:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute("SELECT * FROM gc_requests WHERE id = ?", (req_id,)) as cursor:
+            row = await cursor.fetchone()
+            return dict(row) if row else None
+
+async def resolve_gc_request(req_id: int, status: str, reviewer_id: int, bonus_sp: int = 100):
+    async with aiosqlite.connect(DB_PATH) as db:
+        async with db.execute("SELECT scout_id FROM gc_requests WHERE id = ?", (req_id,)) as cursor:
+            row = await cursor.fetchone()
+            if not row:
+                return
+            scout_id = row[0]
+
+        await db.execute(
+            "UPDATE gc_requests SET status = ?, reviewed_by = ? WHERE id = ?",
+            (status, reviewer_id, req_id)
+        )
+
+        if status == "approved":
+            async with db.execute("SELECT main_account_id FROM scouts WHERE discord_id = ?", (scout_id,)) as cursor:
+                m_row = await cursor.fetchone()
+                target_id = m_row[0] if (m_row and m_row[0]) else scout_id
+
+            await db.execute("""
+                INSERT INTO scouts (discord_id, points, approved_gcs)
+                VALUES (?, ?, 1)
+                ON CONFLICT(discord_id) DO UPDATE SET
+                    points = points + ?,
+                    approved_gcs = approved_gcs + 1
+            """, (target_id, bonus_sp, bonus_sp))
+        await db.commit()
+
+async def get_leaderboard(limit: int = 10) -> list[dict]:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute("""
+            SELECT discord_id, points, verified_claims, approved_gcs
+            FROM scouts
+            WHERE main_account_id IS NULL
+            ORDER BY points DESC, approved_gcs DESC
+            LIMIT ?
+        """, (limit,)) as cursor:
+            rows = await cursor.fetchall()
+Use code with caution.
+return [dict(r) for r in rows]
+async def log_ccu_snapshot(universe_id: int, ccu: int, visits: int):
+now = int(time.time())
+async with aiosqlite.connect(DB_PATH) as db:
+await db.execute(
+"INSERT INTO ccu_history (universe_id, ccu, visits, timestamp) VALUES (?, ?, ?, ?)",
+(universe_id, ccu, visits, now)
+)
+await db.execute(
+"UPDATE games SET last_ccu = ?, last_visits = ? WHERE universe_id = ?",
+(ccu, visits, universe_id)
+)
+await db.commit()
+async def get_tracked_universes() -> list[int]:
+async with aiosqlite.connect(DB_PATH) as db:
+async with db.execute("SELECT universe_id FROM games") as cursor:
+rows = await cursor.fetchall()
+return [r[0] for r in rows]
+async def get_ccu_history(universe_id: int, limit: int = 48) -> list[tuple]:
+async with aiosqlite.connect(DB_PATH) as db:
+async with db.execute(
+"SELECT timestamp, ccu FROM ccu_history WHERE universe_id = ? ORDER BY timestamp DESC LIMIT ?",
+(universe_id, limit)
+) as cursor:
+rows = await cursor.fetchall()
+return list(reversed(rows))
