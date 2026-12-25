@@ -118,3 +118,29 @@ async def fetch_batch_votes(session: aiohttp.ClientSession, universe_ids: list[i
                     total = up + down
                     ratios[item["id"]] = round((up / total) * 100, 1) if total > 0 else 0.0
     return ratios
+async def resolve_universe_id(session: aiohttp.ClientSession, query: str) -> int | None:
+    # Extract numbers from URL or raw ID
+    match = re.search(r"/games/(\d+)", query)
+    if match:
+        place_id = int(match.group(1))
+        url = "https://apis." + f"https://roblox.com{place_id}/universe"
+        async with session.get(url) as resp:
+            if resp.status == 200:
+                data = await resp.json()
+                return data.get("universeId")
+
+    digits = re.search(r"\b(\d+)\b", query)
+    if not digits:
+        return None
+
+    num = int(digits.group(1))
+    # Try treating as Place ID first
+    url = "https://apis." + f"https://roblox.com{num}/universe"
+    async with session.get(url) as resp:
+        if resp.status == 200:
+            data = await resp.json()
+            if data.get("universeId"):
+                return data["universeId"]
+
+    # Otherwise treat directly as Universe ID
+    return num
