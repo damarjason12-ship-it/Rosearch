@@ -26,11 +26,15 @@ async def init_db():
                 thread_id INTEGER
             )
         """)
-        for col in ("channel_id INTEGER", "message_id INTEGER", "thread_id INTEGER"):
-            try:
-                await db.execute(f"ALTER TABLE games ADD COLUMN {col}")
-            except Exception:
-                pass
+        async with db.execute("PRAGMA table_info(games)") as cursor:
+            existing_columns = {row[1] for row in await cursor.fetchall()}
+        for column, declaration in (
+            ("channel_id", "INTEGER"),
+            ("message_id", "INTEGER"),
+            ("thread_id", "INTEGER"),
+        ):
+            if column not in existing_columns:
+                await db.execute(f"ALTER TABLE games ADD COLUMN {column} {declaration}")
 
         await db.execute("""
             CREATE TABLE IF NOT EXISTS ccu_history (
@@ -238,27 +242,31 @@ async def get_leaderboard(limit: int = 10) -> list[dict]:
             return [dict(r) for r in rows]
 
 async def log_ccu_snapshot(universe_id: int, ccu: int, visits: int):
-now = int(time.time())
-async with aiosqlite.connect(DB_PATH) as db:
-await db.execute(
-"INSERT INTO ccu_history (universe_id, ccu, visits, timestamp) VALUES (?, ?, ?, ?)",
-(universe_id, ccu, visits, now)
-)
-await db.execute(
-"UPDATE games SET last_ccu = ?, last_visits = ? WHERE universe_id = ?",
-(ccu, visits, universe_id)
-)
-await db.commit()
+    now = int(time.time())
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "INSERT INTO ccu_history (universe_id, ccu, visits, timestamp) VALUES (?, ?, ?, ?)",
+            (universe_id, ccu, visits, now)
+        )
+        await db.execute(
+            "UPDATE games SET last_ccu = ?, last_visits = ? WHERE universe_id = ?",
+            (ccu, visits, universe_id)
+        )
+        await db.commit()
+
+
 async def get_tracked_universes() -> list[int]:
-async with aiosqlite.connect(DB_PATH) as db:
-async with db.execute("SELECT universe_id FROM games") as cursor:
-rows = await cursor.fetchall()
-return [r[0] for r in rows]
+    async with aiosqlite.connect(DB_PATH) as db:
+        async with db.execute("SELECT universe_id FROM games") as cursor:
+            rows = await cursor.fetchall()
+            return [r[0] for r in rows]
+
+
 async def get_ccu_history(universe_id: int, limit: int = 48) -> list[tuple]:
-async with aiosqlite.connect(DB_PATH) as db:
-async with db.execute(
-"SELECT timestamp, ccu FROM ccu_history WHERE universe_id = ? ORDER BY timestamp DESC LIMIT ?",
-(universe_id, limit)
-) as cursor:
-rows = await cursor.fetchall()
-return list(reversed(rows))
+    async with aiosqlite.connect(DB_PATH) as db:
+        async with db.execute(
+            "SELECT timestamp, ccu FROM ccu_history WHERE universe_id = ? ORDER BY timestamp DESC LIMIT ?",
+            (universe_id, limit)
+        ) as cursor:
+            rows = await cursor.fetchall()
+            return list(reversed(rows))
